@@ -1001,6 +1001,16 @@ table.grid td:first-child {
   position: relative;
 }
 
+/* A disabled control still has to be able to explain itself: the wrapper
+   takes the hover the button cannot. */
+.segmented-off {
+  display: inline-flex;
+}
+
+.segmented-off > button {
+  pointer-events: none;
+}
+
 /* ── the account menu ──────────────────────────────────────────────────────
    A list of destinations, in the shape every desktop tool settles on. */
 

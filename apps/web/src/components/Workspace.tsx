@@ -346,19 +346,38 @@ export function Workspace({ onTrade }: WorkspaceProps) {
               />
               {intervals.length > 0 && (
                 <div className="segmented small">
-                  {intervals.map((entry) => (
-                    <button
-                      key={entry.key}
-                      type="button"
-                      className={(panel.interval ?? "1d") === entry.key ? "on" : ""}
-                      disabled={!entry.available}
-                      onClick={() => update(panel.id, { interval: entry.key })}
-                      title={entry.detail}
-                    >
-                      {entry.label}
-                    </button>
-                  ))}
+                  {intervals.map((entry) =>
+                    entry.available ? (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        className={(panel.interval ?? "1d") === entry.key ? "on" : ""}
+                        onClick={() => update(panel.id, { interval: entry.key })}
+                        title={entry.detail}
+                      >
+                        {entry.label}
+                      </button>
+                    ) : (
+                      // Wrapped, because a `disabled` button receives no mouse
+                      // events in most browsers -- so the reason it is greyed
+                      // out sat in a tooltip nobody could reach. Clicking one
+                      // did nothing and said nothing, which is the worst
+                      // combination a control can offer.
+                      <span key={entry.key} className="segmented-off" title={entry.detail}>
+                        <button type="button" disabled tabIndex={-1}>
+                          {entry.label}
+                        </button>
+                      </span>
+                    ),
+                  )}
                 </div>
+              )}
+              {/* And said once in the open, because a tooltip is only found by
+                  someone who already suspects there is something to find. */}
+              {intervals.some((entry) => !entry.available) && (
+                <span className="charts-hint">
+                  {intervals.find((entry) => !entry.available)?.detail}
+                </span>
               )}
               <div className="segmented small">
                 {RANGES.map((r) => (

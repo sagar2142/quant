@@ -78,6 +78,29 @@ const PADDING = { top: 8, right: 62, bottom: 20, left: 8 };
 //: never reads as a filled rectangle.
 const MAX_SLOT = 22;
 
+/**
+ * Where the candles sit: how wide each one is, and where the first begins.
+ *
+ * **Capping the width is only half of it.** A short range -- 5D on daily bars
+ * is five candles -- leaves the slot at its cap and the bars occupying a
+ * fraction of the pane. Drawn from the left edge, the result reads as a chart
+ * that failed to finish rather than as a week of trading, and the empty right
+ * side sits exactly where the eye looks for the latest price.
+ *
+ * So the bars are right-aligned against the price axis. The newest candle ends
+ * up beside its own axis label, which is where every terminal puts it, and the
+ * gap falls on the left where it reads as an absence of history.
+ *
+ * Both the drawing and the hit-testing take their geometry from here. When
+ * they disagreed, the crosshair reported a different candle from the one under
+ * the pointer -- and only in the capped views, which is the hardest kind of
+ * wrong to notice.
+ */
+function slotLayout(plotW: number, count: number): { slot: number; originX: number } {
+  const slot = Math.min(plotW / count, MAX_SLOT);
+  return { slot, originX: PADDING.left + Math.max(0, plotW - slot * count) };
+}
+
 //: What each window is conventionally read as. Shown on hover, because a
 //: coloured label is an identifier and not an explanation.
 const MA_MEANING: Record<number, string> = {
@@ -316,9 +339,9 @@ export function Chart({
     // few candles -- 1D on daily bars leaves exactly one -- and dividing the
     // width among them draws a single body across the whole pane. It is not
     // wrong so much as unreadable: a wall of colour that looks like a rendering
-    // fault rather than one session. Bars stay a sane width and sit at the left.
-    const slot = Math.min(plotW / visible.length, MAX_SLOT);
-    const toX = (index: number): number => PADDING.left + (index - from) * slot + slot / 2;
+    // fault rather than one session.
+    const { slot, originX } = slotLayout(plotW, visible.length);
+    const toX = (index: number): number => originX + (index - from) * slot + slot / 2;
 
     // ── grid and price axis ────────────────────────────────────────────────
     ctx.lineWidth = 1;
@@ -463,7 +486,10 @@ export function Chart({
       const plotW = rect.width - PADDING.left - PADDING.right;
       const span = view.to - view.from;
       if (span <= 0 || plotW <= 0) return null;
-      const i = view.from + Math.floor(((clientX - rect.left - PADDING.left) / plotW) * span);
+      // The same geometry the candles were drawn with. Dividing the pane by
+      // the span instead would be correct only while the bars fill it.
+      const { slot, originX } = slotLayout(plotW, span);
+      const i = view.from + Math.floor((clientX - rect.left - originX) / slot);
       return Math.min(view.to - 1, Math.max(view.from, i));
     },
     [candles.length, view],
