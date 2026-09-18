@@ -408,9 +408,9 @@ class TestPanelCacheTracksTheLake:
             )
             frame.write_parquet(panel_dir / f"{date(2026, 8, day).isoformat()}.parquet")
 
-        with patch("apps.api.analytics.settings") as fake:
+        with patch("apps.api.panel_source.settings") as fake:
             fake.lake = tmp_path
-            from apps.api.analytics import _lake_fingerprint
+            from apps.api.panel_source import _lake_fingerprint
 
             assert _lake_fingerprint() == (2, "2026-08-21")
             # Per venue, not per lake. BSE has its own directory and its own
@@ -421,16 +421,16 @@ class TestPanelCacheTracksTheLake:
     def test_an_unreadable_lake_fingerprints_as_empty(self, tmp_path):
         from unittest.mock import patch
 
-        with patch("apps.api.analytics.settings") as fake:
+        with patch("apps.api.panel_source.settings") as fake:
             fake.lake = tmp_path / "does-not-exist"
-            from apps.api.analytics import _lake_fingerprint
+            from apps.api.panel_source import _lake_fingerprint
 
             assert _lake_fingerprint() == (0, "")
             assert _lake_fingerprint("BSE") == (0, "")
 
     def test_an_unchanged_lake_is_served_from_cache(self):
         """The reason the cache exists: 3.3M rows on every screen."""
-        from apps.api.analytics import _panel, _read_panel
+        from apps.api.panel_source import _panel, _read_panel
 
         try:
             _panel()

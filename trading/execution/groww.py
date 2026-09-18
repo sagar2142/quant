@@ -48,6 +48,14 @@ from trading.execution.broker import (
     BrokerPosition,
 )
 from trading.execution.groww_auth import GrowwAuthError, mint_access_token
+from trading.execution.groww_rows import (
+    parse_candles,
+    parse_funds,
+    parse_holdings,
+    parse_orders,
+    parse_positions,
+    rows_of,
+)
 from trading.execution.orders import Order, TradingMode
 
 __all__ = ["GROWW_API_BASE", "GrowwBroker"]
@@ -308,25 +316,7 @@ class GrowwBroker:
     def orders(self) -> list[BrokerOrder]:
         """Today's order book, as Groww reports it."""
         body = self._call("GET", "/order/list", params={"segment": SEGMENT_CASH})
-        rows = _rows(body, "order_list", "orders")
-        return [
-            BrokerOrder(
-                broker_order_id=str(row.get("groww_order_id") or row.get("order_id") or ""),
-                instrument_id=InstrumentId(f"{self.exchange}:{row.get('trading_symbol', '')}"),
-                side=Side.BUY if str(row.get("transaction_type")) == "BUY" else Side.SELL,
-                quantity=_decimal(row.get("quantity")),
-                filled_quantity=_decimal(row.get("filled_quantity")),
-                # A market order has no price of its own; None says so rather
-                # than reporting a zero that reads as "free".
-                price=_decimal(row.get("price")) if row.get("price") else None,
-                # Passed through verbatim. A venue vocabulary that does not fit
-                # the local state machine should be visible as itself, not
-                # coerced into the nearest match.
-                status=str(row.get("order_status") or row.get("status") or "UNKNOWN"),
-                placed_at=str(row.get("created_at") or ""),
-            )
-            for row in rows
-        ]
+        return parse_orders(rows_of(body, "order_list", "orders"), self.exchange)
 
     def candles(  # lint: allow-money-float
         self,
@@ -361,109 +351,21 @@ class GrowwBroker:
                 "interval_in_minutes": str(interval_minutes),
             },
         )
-        payload = body.get("payload")
-        source = payload if isinstance(payload, dict) else body
-        rows = source.get("candles") if isinstance(source, dict) else None
-        if not isinstance(rows, list):
-            return []
-
-        # Historical OHLCV is a statistic, not a settled amount — §14.1.2 puts
-        # float64 here deliberately. Nothing in this list is ever paid or
-        # reconciled; it feeds charts and indicators.
-        out: list[tuple[int, float, float, float, float, float]] = []  # lint: allow-money-float
-        for row in rows:
-            # Each candle is a six-element array. A row of another shape is
-            # skipped rather than padded: a candle with an invented close is
-            # worse than a candle that is missing.
-            if not isinstance(row, list) or len(row) < CANDLE_FIELDS:
-                continue
-            try:
-                out.append(
-                    (
-                        int(row[0]),
-                        float(row[1]),  # lint: allow-money-float
-                        float(row[2]),  # lint: allow-money-float
-                        float(row[3]),  # lint: allow-money-float
-                        float(row[4]),  # lint: allow-money-float
-                        float(row[5]),  # lint: allow-money-float
-                    )
-                )
-            except (TypeError, ValueError):
-                continue
-        return out
+        return parse_candles(body)
 
     def funds(self) -> BrokerFunds:
-        """Available margin, from Groww's `/margins/detail/user`.
-
-        Groww nests the equity figures under their own keys and the shape has
-        moved before, so every one is read defensively and a missing available
-        balance is an error rather than a zero — a limit sized against zero
-        blocks everything, and one sized against a guess trades real money on
-        an invented denominator.
-        """
-        body = self._call("GET", "/margins/detail/user")
-        payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
-        if not isinstance(payload, dict):
-            raise BrokerError(f"Groww returned no margin detail: {body}")
-
-        equity = payload.get("equity_margin_details")
-        block = equity if isinstance(equity, dict) else payload
-        available = block.get("net_available_margin", block.get("available_margin"))
-        used = block.get("used_margin", block.get("utilised_margin"))
-        if available is None:
-            raise BrokerError(f"Groww returned no available margin: {sorted(block)}")
-        return BrokerFunds(
-            available=Decimal(str(available)),
-            used=Decimal(str(used or 0)),
-            source="groww:equity",
-        )
+        """Available margin, from Groww's `/margins/detail/user`."""
+        return parse_funds(self._call("GET", "/margins/detail/user"))
 
     def positions(self) -> list[BrokerPosition]:
-        """What Groww believes is held. The reconciliation baseline (§9).
-
-        Keyed on ISIN where Groww supplies it, because that is this system's
-        identity for a position (§1.1). A row without one falls back to the
-        symbol, which is visibly different rather than silently wrong.
-        """
+        """What Groww believes is held. The reconciliation baseline (§9)."""
         body = self._call("GET", "/positions/user", params={"segment": SEGMENT_CASH})
-        rows = _rows(body, "positions", "position_list")
-        held: list[BrokerPosition] = []
-        for row in rows:
-            quantity = _decimal(row.get("quantity"))
-            if quantity == 0:
-                continue
-            isin = str(row.get("symbol_isin") or "").strip()
-            symbol = str(row.get("trading_symbol") or "").strip()
-            held.append(
-                BrokerPosition(
-                    instrument_id=InstrumentId(f"{self.exchange}:{isin or symbol}"),
-                    quantity=quantity,
-                    # `net_price` is Groww's average for the net position.
-                    average_price=_decimal(row.get("net_price") or row.get("credit_price")),
-                )
-            )
-        return held
+        return parse_positions(rows_of(body, "positions", "position_list"), self.exchange)
 
     def holdings(self) -> list[BrokerPosition]:
-        """Demat holdings, which are not the same thing as positions.
-
-        A position is today's net exposure; a holding is what is in the demat
-        account. They differ for anything bought today and not yet settled, and
-        conflating them would show a T+1 purchase as already delivered.
-        """
+        """Demat holdings, which are not the same thing as positions."""
         body = self._call("GET", "/holdings/user")
-        rows = _rows(body, "holdings", "holding_list")
-        return [
-            BrokerPosition(
-                instrument_id=InstrumentId(
-                    f"{self.exchange}:{row.get('isin') or row.get('trading_symbol')}"
-                ),
-                quantity=_decimal(row.get("quantity")),
-                average_price=_decimal(row.get("average_price")),
-            )
-            for row in rows
-            if _decimal(row.get("quantity")) != 0
-        ]
+        return parse_holdings(rows_of(body, "holdings", "holding_list"), self.exchange)
 
     def fills_since(self, marker: str | None) -> list[BrokerFill]:
         """Not available from Groww.
@@ -483,30 +385,3 @@ class GrowwBroker:
             "Reconcile against positions() instead — an empty fill list would "
             "assert that nothing traded, which this adapter cannot establish."
         )
-
-
-def _rows(body: dict[str, object], *keys: str) -> list[dict[str, object]]:
-    """Pull a list of rows out of a response, whichever key holds it.
-
-    Groww nests payloads under `payload`, and the inner key differs per
-    endpoint. Tried in order rather than assumed, and an unrecognised shape
-    returns nothing rather than raising: a portfolio screen that cannot parse
-    one endpoint should still render the rest.
-    """
-    payload = body.get("payload")
-    source = payload if isinstance(payload, dict) else body
-    for key in keys:
-        found = source.get(key)
-        if isinstance(found, list):
-            return [row for row in found if isinstance(row, dict)]
-    return []
-
-
-def _decimal(value: object) -> Decimal:
-    """A JSON number as a Decimal (§14.1.2). Missing reads as zero."""
-    if value is None:
-        return Decimal(0)
-    try:
-        return Decimal(str(value))
-    except (ArithmeticError, TypeError, ValueError):
-        return Decimal(0)

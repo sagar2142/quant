@@ -100,10 +100,14 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     """Daily and weekly, from the stored panel."""
     import polars as pl  # noqa: PLC0415
 
-    from apps.api.analytics import _panel, _venue, _windowed  # noqa: PLC0415
+    from apps.api.panel_source import (  # noqa: PLC0415
+        _panel,
+        _windowed,
+        venue_or_422,
+    )
     from apps.cli.terminal import load_actions, series_for  # noqa: PLC0415
 
-    history = _windowed(_panel(_venue(venue)), sessions)
+    history = _windowed(_panel(venue_or_422(venue)), sessions)
     name = symbol.upper()
     rows = series_for(history, name, load_actions(history, [name]))
     if rows.is_empty():
@@ -140,7 +144,7 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     )
 
 
-def _from_broker(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
+def _frombroker_for(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
     """Intraday, from the broker."""
     usable, reason = _broker_available()
     if not usable:
@@ -170,9 +174,9 @@ def _from_broker(symbol: str, venue: str, sessions: int, interval: Interval) -> 
     end = utc_now()
     start = end - timedelta(days=span_days)
 
-    from apps.api.trade import _broker  # noqa: PLC0415
+    from apps.api.trade_account import broker_for  # noqa: PLC0415
 
-    broker = _broker()
+    broker = broker_for()
     rows = broker.candles(  # type: ignore[attr-defined]
         symbol.upper(),
         start.strftime("%Y-%m-%d %H:%M:%S"),
@@ -244,6 +248,6 @@ def build_candles_router() -> APIRouter:
 
         if chosen.from_panel:
             return _from_panel(symbol, venue, sessions, chosen)
-        return _from_broker(symbol, venue, sessions, chosen)
+        return _frombroker_for(symbol, venue, sessions, chosen)
 
     return router

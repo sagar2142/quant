@@ -178,7 +178,7 @@ class TestTradeUsesThem:
         client, _, account = keys
         store(client)
 
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(trade, "account_credentials", trade.account_credentials)
         monkeypatch.setattr(
@@ -190,7 +190,7 @@ class TestTradeUsesThem:
         assert found.api_secret.reveal() == API_SECRET
 
     def test_no_account_means_no_account_credentials(self, monkeypatch) -> None:
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(
             "apps.api.accounts.current_account", lambda _session: None, raising=False
@@ -204,11 +204,11 @@ class TestTradeUsesThem:
         client, _, account = keys
         store(client)
 
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(
             "apps.api.accounts.current_account", lambda _session: account, raising=False
         )
-        gate = trade._credential_gate("any-session")
+        gate = trade.credential_gate("any-session")
         assert gate.ready is True
         assert "connected" in gate.detail.lower()

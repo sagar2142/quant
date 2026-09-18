@@ -90,7 +90,7 @@ def _lake_staleness(venue: str = "NSE") -> float | None:
     about the other. A single light labelled for the whole lake would go green
     on NSE while BSE quietly stopped.
     """
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
 
     try:
         latest = _panel(venue)["event_time"].max()

@@ -32,10 +32,16 @@ caller supplies one underlying's legs, and a mixed basket is refused.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
-from itertools import pairwise
 
-from quant.options.pricing import CALL, PUT, Greeks, black_scholes, greeks, time_to_expiry
+from quant.options.payoff import (
+    breakevens,
+    expiry_payoff,
+    position_greeks,
+    upside_slope,
+    value_at,
+)
+from quant.options.position import Leg, LegKind, Position, PositionError
+from quant.options.pricing import Greeks
 
 __all__ = [
     "STRUCTURES",
@@ -60,205 +66,6 @@ CURVE_POINTS = 121
 #: enough to contain the strikes of an ordinary structure; the analysis reports
 #: unboundedness rather than relying on this range to describe the tails.
 CURVE_SPAN = 0.35
-
-
-class PositionError(ValueError):
-    """The legs do not describe a position that can be analysed."""
-
-
-class LegKind(str, Enum):
-    CALL = "CE"
-    PUT = "PE"
-    #: A future or the underlying itself. Delta one, no strike, no volatility —
-    #: included because a covered call and a collar are not option-only
-    #: structures and pretending otherwise makes them unrepresentable.
-    UNDERLYING = "EQ"
-
-
-@dataclass(frozen=True)
-class Leg:
-    """One leg, in lots.
-
-    `quantity` is signed: negative is short. Lots rather than units because
-    that is how the contract trades — an NSE option is 1 lot of `lot_size`,
-    and quoting a position in units invites an order for a quantity the
-    exchange will not accept.
-    """
-
-    kind: LegKind
-    quantity: int
-    #: Premium (or price, for the underlying) per unit, as paid or received.
-    price: float
-    strike: float = 0.0
-    #: Implied volatility for present-value marking. `None` means this leg
-    #: cannot be marked, and the whole position's present value is withheld
-    #: rather than computed from a mixture of real and assumed volatilities.
-    implied_vol: float | None = None
-
-    def __post_init__(self) -> None:
-        if self.quantity == 0:
-            raise PositionError("a leg with zero quantity is not a leg")
-        if self.kind is not LegKind.UNDERLYING and self.strike <= 0:
-            raise PositionError(f"{self.kind.value} leg needs a positive strike")
-
-
-@dataclass(frozen=True)
-class Position:
-    """A structure on one underlying."""
-
-    underlying: str
-    legs: tuple[Leg, ...]
-    spot: float
-    lot_size: float
-    days_to_expiry: float
-    rate: float = 0.065
-
-    def __post_init__(self) -> None:
-        if not self.legs:
-            raise PositionError("a position needs at least one leg")
-        if self.spot <= 0:
-            raise PositionError("spot must be positive")
-        if self.lot_size <= 0:
-            raise PositionError("lot size must be positive")
-
-    @property
-    def net_premium(self) -> float:
-        """Cash paid (positive) or received (negative) to open, in rupees.
-
-        Signed from the buyer's side throughout: a debit spread costs money and
-        a credit spread pays, and the sign is the difference between a maximum
-        loss you have already funded and one you have not.
-        """
-        return sum(leg.quantity * leg.price for leg in self.legs) * self.lot_size
-
-
-def _leg_payoff(leg: Leg, spot: float) -> float:
-    """One leg's value per unit at expiry."""
-    if leg.kind is LegKind.UNDERLYING:
-        return spot
-    if leg.kind is LegKind.CALL:
-        return max(spot - leg.strike, 0.0)
-    return max(leg.strike - spot, 0.0)
-
-
-def expiry_payoff(position: Position, spot: float) -> float:
-    """Profit or loss in rupees if the underlying settles at `spot`.
-
-    Net of what was paid to open, so zero is break-even rather than "the
-    options expired worthless".
-    """
-    gross = sum(leg.quantity * _leg_payoff(leg, spot) for leg in position.legs)
-    return gross * position.lot_size - position.net_premium
-
-
-def value_at(position: Position, spot: float, days: float | None = None) -> float | None:
-    """Mark-to-model profit or loss before expiry, or None if unmarkable.
-
-    Args:
-        position: The structure.
-        spot: Underlying price to mark at.
-        days: Days remaining. Defaults to the position's own.
-
-    Returns:
-        None when any option leg has no implied volatility. Deliberately all
-        or nothing: a position marked with half its legs at market vol and half
-        at a guess is a number whose error nobody can bound.
-    """
-    remaining = position.days_to_expiry if days is None else days
-    years = time_to_expiry(remaining)
-
-    total = 0.0
-    for leg in position.legs:
-        if leg.kind is LegKind.UNDERLYING:
-            total += leg.quantity * spot
-            continue
-        vol = leg.implied_vol
-        if vol is None or vol <= 0:
-            return None
-        right = CALL if leg.kind is LegKind.CALL else PUT
-        priced = black_scholes(spot, leg.strike, years, position.rate, vol, right)
-        if priced is None:
-            return None
-        total += leg.quantity * priced
-    return total * position.lot_size - position.net_premium
-
-
-def position_greeks(position: Position, spot: float | None = None) -> Greeks | None:
-    """Aggregate sensitivities, per lot-scaled position.
-
-    Returns:
-        None if any option leg lacks a volatility, for the same reason
-        `value_at` does: a partial aggregate is worse than none, because it
-        looks complete.
-    """
-    price = position.spot if spot is None else spot
-    years = time_to_expiry(position.days_to_expiry)
-
-    delta = gamma = vega = theta = rho = 0.0
-    for leg in position.legs:
-        size = leg.quantity * position.lot_size
-        if leg.kind is LegKind.UNDERLYING:
-            # Delta one, and no second-order exposure at all. Stated rather
-            # than skipped: a covered call's delta is the sum of a short call's
-            # and the stock's, and omitting the stock inverts the sign.
-            delta += size
-            continue
-        vol = leg.implied_vol
-        if vol is None or vol <= 0:
-            return None
-        right = CALL if leg.kind is LegKind.CALL else PUT
-        one = greeks(price, leg.strike, years, position.rate, vol, right)
-        if one is None:
-            # Expired, or a degenerate input. Withheld for the same reason a
-            # missing volatility is: an aggregate short one leg looks complete.
-            return None
-        delta += size * one.delta
-        gamma += size * one.gamma
-        vega += size * one.vega
-        theta += size * one.theta
-        rho += size * one.rho
-
-    return Greeks(delta=delta, gamma=gamma, vega=vega, theta=theta, rho=rho)
-
-
-def breakevens(curve: list[tuple[float, float]]) -> list[float]:
-    """Prices where the expiry payoff crosses zero.
-
-    Found by sign change and linear interpolation between adjacent points. A
-    kink exactly on a strike can sit between samples, so these are accurate to
-    the curve's resolution and not to the paisa — which is the honest precision
-    for a number computed from a plotted line.
-    """
-    crossings: list[float] = []
-    for (x0, y0), (x1, y1) in pairwise(curve):
-        if y0 == 0.0:
-            crossings.append(x0)
-        elif (y0 < 0) != (y1 < 0):
-            crossings.append(x0 + (x1 - x0) * (-y0) / (y1 - y0))
-    return crossings
-
-
-def _upside_slope(position: Position) -> float:
-    """Payoff gradient per unit above every strike.
-
-    Above every strike, puts are worthless and calls pay one-for-one, so this
-    is the exact asymptotic slope — which is what decides whether a bound
-    exists at all, rather than reading the worst point of a plotted range and
-    calling it the worst case.
-
-    **Only the upside can be unbounded.** A price cannot go below zero, so the
-    downside always terminates at spot 0 and every position has a finite worst
-    case on the way down. Treating the down tail as running to negative
-    infinity reported "unbounded loss" for a long share, a covered call and a
-    short put — the last of which is the textbook finite number (the strike
-    less the premium) and the first two of which are among the most
-    conservative positions there are. A builder that calls a covered call
-    unlimited-risk teaches its reader to ignore the warning on the one
-    position that has earned it.
-    """
-    return float(
-        sum(leg.quantity for leg in position.legs if leg.kind in (LegKind.UNDERLYING, LegKind.CALL))
-    )
 
 
 @dataclass(frozen=True)
@@ -325,7 +132,7 @@ def analyse(
     # slope means profit grows without limit, a negative one means loss does,
     # and zero means the payoff is flat out there — so the extreme of the
     # sampled interior really is the extreme.
-    up = _upside_slope(position)
+    up = upside_slope(position)
     unbounded_profit = up > 0
     unbounded_loss = up < 0
 
