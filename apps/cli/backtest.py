@@ -34,6 +34,7 @@ from engine.costs.india import NseEquityCostModel
 from engine.costs.model import ScaledCostModel
 from quant.strategies.base import Strategy
 from quant.strategies.baselines import BuyAndHold, CrossSectionalMomentum, SmaCrossover
+from trading.risk.limits import RiskLimits
 
 #: NSE cash equities trade in 5-paisa ticks.
 NSE_TICK = Decimal("0.05")
@@ -153,6 +154,12 @@ def build_strategy(args: argparse.Namespace) -> Strategy:
         lookback_bars=args.lookback,
         skip_bars=args.skip,
         top_fraction=Decimal("0.3"),
+        # The same cap the paper book trades under. Drift between backtest and
+        # paper is the most informative number this system produces (§35), and
+        # it only means anything when the two books are sized identically -- a
+        # backtest holding 11.25% positions that paper is forbidden to take
+        # would report a gap that is entirely configuration.
+        max_position=RiskLimits().max_position_pct,
     )
 
 

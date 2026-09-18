@@ -30,6 +30,7 @@ from pathlib import Path
 import polars as pl
 
 from apps.cli.backtest import build_universe, load_panel, nse_instrument
+from apps.cli.paper_book import build_strategy
 from apps.cli.paper_market import (
     announced_results,
     latest_marks,
@@ -48,7 +49,6 @@ from ops.alerts import AlertRouter
 from ops.routing import build_router, describe_channels
 from quant.analytics.clusters import assign_clusters
 from quant.strategies.base import Strategy
-from quant.strategies.baselines import CrossSectionalMomentum
 from trading.execution.broker import BrokerPosition, PaperBroker
 from trading.paper.session import CycleInputs, CycleReport, PaperSession
 from trading.paper.state import PaperState, PaperStateStore, StateCorruptError
@@ -115,15 +115,6 @@ def rebuild_broker(state: PaperState, instruments: dict[InstrumentId, Instrument
             )
         )
     return broker
-
-
-def build_strategy(args: argparse.Namespace) -> Strategy:
-    return CrossSectionalMomentum(
-        lookback_bars=args.lookback,
-        skip_bars=args.skip,
-        top_fraction=Decimal("0.3"),
-        gross=args.gross,
-    )
 
 
 def already_traded(state: PaperState, session: date) -> bool:

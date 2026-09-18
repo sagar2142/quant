@@ -43,6 +43,7 @@ import polars as pl
 
 from core.instruments import InstrumentId
 from quant.strategies.base import MarketView, Strategy, StrategySpec, TargetWeights
+from quant.strategies.weighting import capped
 
 __all__ = ["Construction", "ForwardLeakError", "SignalStrategy"]
 
@@ -320,7 +321,10 @@ class SignalStrategy(Strategy):
             # extreme value would otherwise take most of the book.
             ranks = {name: float(i + 1) for i, (name, _) in enumerate(reversed(chosen))}
             total = sum(ranks.values())
-            return {name: gross * Decimal(str(rank / total)) for name, rank in ranks.items()}
+            return capped(
+                {name: gross * Decimal(str(rank / total)) for name, rank in ranks.items()},
+                self.spec.max_position,
+            )
 
         if self.construction is Construction.INVERSE_VOL:
             inverse = {}
@@ -335,12 +339,13 @@ class SignalStrategy(Strategy):
                 fallback = float(np.median(usable))
                 inverse = {k: (v if v > 0 else fallback) for k, v in inverse.items()}
                 total = sum(inverse.values())
-                return {
-                    name: gross * Decimal(str(value / total)) for name, value in inverse.items()
-                }
+                return capped(
+                    {name: gross * Decimal(str(value / total)) for name, value in inverse.items()},
+                    self.spec.max_position,
+                )
 
         weight = gross / Decimal(len(chosen))
-        return {name: weight for name, _ in chosen}
+        return capped({name: weight for name, _ in chosen}, self.spec.max_position)
 
     def generate(self, view: MarketView) -> TargetWeights:
         scores = self.scores_at(view)

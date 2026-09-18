@@ -22,6 +22,7 @@ import polars as pl
 
 from core.instruments import InstrumentId
 from quant.strategies.base import MarketView, Strategy, StrategySpec, TargetWeights
+from quant.strategies.weighting import capped
 
 __all__ = [
     "BuyAndHold",
@@ -62,7 +63,9 @@ class BuyAndHold(Strategy):
             return TargetWeights(view.as_of, {})
         count = self.universe_size or len(names)
         weight = self.gross / Decimal(count)
-        return TargetWeights(view.as_of, dict.fromkeys(names, weight))
+        return TargetWeights(
+            view.as_of, capped(dict.fromkeys(names, weight), self.spec.max_position)
+        )
 
 
 class SmaCrossover(Strategy):
@@ -125,7 +128,10 @@ class SmaCrossover(Strategy):
             return TargetWeights(view.as_of, {})
 
         weight = self.gross / Decimal(len(signals))
-        return TargetWeights(view.as_of, {k: v * weight for k, v in signals.items()})
+        return TargetWeights(
+            view.as_of,
+            capped({k: v * weight for k, v in signals.items()}, self.spec.max_position),
+        )
 
 
 class CrossSectionalMomentum(Strategy):
@@ -145,9 +151,11 @@ class CrossSectionalMomentum(Strategy):
         self,
         lookback_bars: int = 252,
         skip_bars: int = 21,
+        *,
         top_fraction: Decimal = Decimal("0.2"),
         gross: Decimal = Decimal(1),
         long_only: bool = True,
+        max_position: Decimal = Decimal("0.15"),
     ) -> None:
         if skip_bars >= lookback_bars:
             raise ValueError("skip window must be shorter than the lookback")
@@ -163,7 +171,7 @@ class CrossSectionalMomentum(Strategy):
                     "long_only": long_only,
                 },
                 lookback=lookback_bars + 1,
-                max_position=Decimal("0.15"),
+                max_position=max_position,
                 max_gross=gross,
             )
         )
@@ -210,7 +218,7 @@ class CrossSectionalMomentum(Strategy):
             per_name = (self.gross / 2) / Decimal(len(shorts))
             for name in shorts:
                 weights[name] = -per_name
-        return TargetWeights(view.as_of, weights)
+        return TargetWeights(view.as_of, capped(weights, self.spec.max_position))
 
 
 class RandomEntry(Strategy):
