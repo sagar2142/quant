@@ -153,3 +153,50 @@ class TestFactorGuards:
         scored = frame.with_columns(signal_expression(Factor.NET_MARGIN).alias("s"))
         assert scored["s"][0] is None
         assert scored["s"][1] == pytest.approx(0.15)
+
+
+class TestStalenessIsActuallyMeasured:
+    """`filing_age_days` must measure the *filing*, not the bar.
+
+    The panel carries a `receive_time` of its own and so does a filing. The
+    join produced both, polars named the second `receive_time_right`, and the
+    age computation went on reading the first -- so every filing measured as
+    nought days old and `filing_stale` never fired once. On the live lake that
+    hid a median filing age of 587 days: two-year-old fundamentals scoring as
+    freshly reported, on a factor whose whole claim is that it reads what the
+    market could actually see.
+    """
+
+    def test_an_old_filing_is_aged_from_its_own_dissemination(self, tmp_path) -> None:
+        # Published thirteen months before the panel starts.
+        lake = store_with(tmp_path, [filing(period_end="2025-01-31", published="2025-02-05")])
+        joined = attach_fundamentals(panel(), lake).sort("event_time")
+        first = joined.row(0, named=True)
+        assert first["filing_age_days"] > 365
+        assert first["filing_stale"] is True
+
+    def test_a_fresh_filing_is_not_flagged(self, tmp_path) -> None:
+        lake = store_with(tmp_path, [filing(published="2026-03-05")])
+        joined = attach_fundamentals(panel(), lake).sort("event_time")
+        after = joined.filter(pl.col("event_time").dt.date() >= datetime(2026, 3, 5).date())
+        assert after["filing_age_days"].max() < 250
+        assert not any(after["filing_stale"].to_list())
+
+    def test_the_panel_s_own_receive_time_is_left_alone(self, tmp_path) -> None:
+        """The exact collision, reproduced.
+
+        A real panel carries `receive_time` per bar. With the filing's stamp
+        under the same name, polars renamed one to `receive_time_right` and the
+        age was computed from whichever won -- the bar's, which is the same day
+        as the bar, which is why every age came out nought.
+        """
+        lake = store_with(tmp_path, [filing(published="2025-02-05")])
+        with_stamp = panel().with_columns(pl.col("event_time").alias("receive_time"))
+        joined = attach_fundamentals(with_stamp, lake).sort("event_time")
+
+        assert "filing_receive_time" in joined.columns
+        assert "receive_time_right" not in joined.columns
+        # The bar's own stamp survives the join unchanged.
+        assert joined["receive_time"][0] == joined["event_time"][0]
+        # And the age is the filing's, not the bar's.
+        assert joined["filing_age_days"][0] > 365

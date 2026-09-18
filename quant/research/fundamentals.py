@@ -40,7 +40,16 @@ __all__ = [
 ]
 
 #: Columns lifted from the filing onto every session that could see it.
-FUNDAMENTAL_COLUMNS = ("revenue", "net_profit", "eps_basic", "period_end", "receive_time")
+#:
+#: The filing's dissemination stamp is carried as `filing_receive_time`, not
+#: `receive_time`. The panel has a `receive_time` of its own -- the bar's -- and
+#: a join that produced two columns of the same name left the second as
+#: `receive_time_right`, which nothing read. The age computation went on
+#: reading the panel's stamp, so every filing measured as nought days old and
+#: `filing_stale` never once fired: a two-year-old set of numbers scored as
+#: freshly reported. Naming the column for what it is makes the collision
+#: impossible rather than merely unlikely.
+FUNDAMENTAL_COLUMNS = ("revenue", "net_profit", "eps_basic", "period_end", "filing_receive_time")
 
 #: Beyond this, the last filing is too old to describe the company.
 #:
@@ -92,8 +101,11 @@ def attach_fundamentals(
         filings.filter(pl.col("eps_basic").is_not_null() | pl.col("revenue").is_not_null())
         .sort(["isin", "receive_time", "consolidated"], descending=[False, False, True])
         .unique(subset=["isin", "receive_time"], keep="first", maintain_order=True)
-        .with_columns((pl.lit(prefix + ":") + pl.col("isin")).alias("instrument_id"))
-        .select("instrument_id", "receive_time", *FUNDAMENTAL_COLUMNS[:-1])
+        .with_columns(
+            (pl.lit(prefix + ":") + pl.col("isin")).alias("instrument_id"),
+            pl.col("receive_time").alias("filing_receive_time"),
+        )
+        .select("instrument_id", *FUNDAMENTAL_COLUMNS)
     )
     if usable.is_empty():
         return _empty_columns(panel)
@@ -104,7 +116,7 @@ def attach_fundamentals(
     left = panel.with_columns(pl.col("event_time").dt.date().alias("_asof")).sort(
         ["_asof", "instrument_id"]
     )
-    right = usable.with_columns(pl.col("receive_time").dt.date().alias("_asof")).sort(
+    right = usable.with_columns(pl.col("filing_receive_time").dt.date().alias("_asof")).sort(
         ["_asof", "instrument_id"]
     )
 
@@ -115,7 +127,7 @@ def attach_fundamentals(
         strategy="backward",
     )
 
-    age = (pl.col("_asof") - pl.col("receive_time").dt.date()).dt.total_days()
+    age = (pl.col("_asof") - pl.col("filing_receive_time").dt.date()).dt.total_days()
     return joined.with_columns(
         age.alias("filing_age_days"),
         (age > max_age_days).alias("filing_stale") if max_age_days > 0 else pl.lit(False),
@@ -135,7 +147,9 @@ def _empty_columns(panel: pl.DataFrame) -> pl.DataFrame:
         pl.lit(None, dtype=pl.Float64).alias("net_profit"),
         pl.lit(None, dtype=pl.Float64).alias("eps_basic"),
         pl.lit(None, dtype=pl.Date).alias("period_end"),
-        pl.lit(None, dtype=pl.Datetime(time_unit="us", time_zone="UTC")).alias("receive_time"),
+        pl.lit(None, dtype=pl.Datetime(time_unit="us", time_zone="UTC")).alias(
+            "filing_receive_time"
+        ),
         pl.lit(None, dtype=pl.Int64).alias("filing_age_days"),
         pl.lit(True).alias("filing_stale"),
     )
