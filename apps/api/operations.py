@@ -29,10 +29,16 @@ from __future__ import annotations
 
 import contextlib
 import io
-from typing import Any
+import sys
+import threading
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Any, cast
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
+
+if TYPE_CHECKING:
+    from typing import TextIO
 
 from apps.api.auth import ReadAccess
 from apps.api.jobs import JobQueueFullError, JobRunner, Progress
@@ -71,6 +77,93 @@ class CycleRequest(BaseModel):
     clear_halt: bool = False
 
 
+class _ThreadStdout:
+    """A `sys.stdout` that answers to whichever thread is writing.
+
+    **`contextlib.redirect_stdout` is process-wide, and the job is not.** It
+    assigns `sys.stdout`, which every thread shares, while the work it captures
+    runs on the single job worker. For the minutes an ingest takes, that means
+    every other thread in the API process — uvicorn's own logging above all —
+    had its output silently diverted into the job's buffer: gone from the
+    terminal, and appearing in the console as if the ingest had printed it.
+
+    So the redirect is kept, and made thread-scoped. A thread that has asked to
+    capture writes to its own buffer; every other thread reaches the real
+    stream, which is what it was always doing.
+    """
+
+    def __init__(self, real: Any) -> None:
+        # `_real` first: `__getattr__` reads it, so anything touching the
+        # instance before it exists would recurse until the stack ended.
+        self._real = real
+        self._local = threading.local()
+
+    def _target(self) -> Any:
+        return getattr(self._local, "buffer", None) or self._real
+
+    def write(self, text: str) -> int:
+        return int(self._target().write(text))
+
+    def flush(self) -> None:
+        self._target().flush()
+
+    def writable(self) -> bool:
+        return True
+
+    def isatty(self) -> bool:
+        # Asked by anything that colours its output. Answered about the real
+        # terminal, never the capture buffer: a captured run is not a terminal,
+        # and claiming otherwise would put escape codes in the stored log.
+        return bool(getattr(self._real, "isatty", bool)())
+
+    def __getattr__(self, name: str) -> Any:
+        """Everything not overridden is the real stream's.
+
+        `encoding`, `buffer`, `fileno` and the rest are delegated rather than
+        reimplemented, because a partial file object is the kind of thing that
+        works until some library asks it one question nobody anticipated. Not
+        a `TextIOBase` subclass for the same reason in reverse: that class
+        declares `encoding` a read-only slot, so the shim could neither carry
+        the real stream's encoding nor let anything set one.
+        """
+        return getattr(self._real, name)
+
+    @contextlib.contextmanager
+    def capture(self) -> Iterator[io.StringIO]:
+        """Send *this* thread's writes to a fresh buffer for the duration."""
+        buffer = io.StringIO()
+        previous = getattr(self._local, "buffer", None)
+        self._local.buffer = buffer
+        try:
+            yield buffer
+        finally:
+            # Restored rather than cleared: nesting is not expected, but a
+            # cleared slot would silently promote an inner capture's exit into
+            # an outer one's loss of output.
+            self._local.buffer = previous
+
+
+_INSTALL_LOCK = threading.Lock()
+
+
+def _thread_stdout() -> _ThreadStdout:
+    """The installed shim, installing it on first use.
+
+    Re-wraps whenever something else has taken `sys.stdout` since — pytest's
+    capture does exactly that — so the shim always sits on top of whatever the
+    real destination currently is rather than pinning the one it first saw.
+    """
+    with _INSTALL_LOCK:
+        current = sys.stdout
+        if isinstance(current, _ThreadStdout):
+            return current
+        shim = _ThreadStdout(current)
+        # Cast because the shim is a duck-typed stream, not a `TextIO`; it
+        # answers every attribute the real one does, through `__getattr__`.
+        sys.stdout = cast("TextIO", shim)
+        return shim
+
+
 def _captured(argv: list[str], entry: Any, report: Progress) -> dict[str, Any]:
     """Run a CLI entry point, keeping what it printed.
 
@@ -79,9 +172,8 @@ def _captured(argv: list[str], entry: Any, report: Progress) -> dict[str, Any]:
     that away and returning an exit code would leave the console showing
     "failed" with nowhere to look.
     """
-    buffer = io.StringIO()
     report("running")
-    with contextlib.redirect_stdout(buffer):
+    with _thread_stdout().capture() as buffer:
         code = int(entry(argv))
     lines = [line for line in buffer.getvalue().splitlines() if line.strip()]
     return {"exit_code": code, "output": lines[-OUTPUT_LINES:]}
