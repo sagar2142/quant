@@ -88,7 +88,14 @@ def require_read(authorization: Annotated[str | None, Header()] = None) -> None:
 
 
 def require_write(authorization: Annotated[str | None, Header()] = None) -> None:
-    """Guard a mutating endpoint. The kill switch is the only one.
+    """Guard a mutating endpoint: the kill switch, and sending or cancelling.
+
+    **Four endpoints, not one.** This began as the kill switch's guard and
+    still carried a kill-switch-shaped refusal after order entry and
+    cancellation were put behind it — so an operator cancelling a live order
+    was told that "releasing a halt must be a deliberate act", about an
+    endpoint they had not called. The refusal now names the class of access,
+    which is what is actually missing, and stays true as the class grows.
 
     Raises:
         HTTPException: 503 when no token is configured, because the endpoint is
@@ -100,9 +107,10 @@ def require_write(authorization: Annotated[str | None, Header()] = None) -> None
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=(
-                "the kill switch is disabled because no API token is set. "
-                "Put NEUTRON_API_TOKEN in .env and restart. Releasing a halt "
-                "must be a deliberate act by a configured operator (§21)."
+                "this endpoint changes money or state, and no API token is "
+                "set, so it is disabled. Put NEUTRON_API_TOKEN in .env and "
+                "restart. Halting, sending and cancelling must each be a "
+                "deliberate act by a configured operator (§21)."
             ),
         )
     if not _matches(authorization, settings):
