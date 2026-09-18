@@ -213,7 +213,7 @@ def _clusters_for(source: object | None, held: tuple[InstrumentId, ...]) -> dict
     """
     if not held:
         return {}
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
     from quant.analytics.clusters import assign_clusters  # noqa: PLC0415
 
     try:
@@ -279,7 +279,7 @@ def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]
     result that cannot change until the lake is re-ingested and the process
     restarts — the same reasoning that caches `_panel` itself.
     """
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
 
     return _tail(_panel())
 
@@ -308,8 +308,16 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
     """
 
     @router.get("/equity", dependencies=[ReadAccess])
-    def equity_curve() -> list[dict[str, str]]:
-        """One row per completed cycle. This is the M9 six-week clock (§M9)."""
+    def equity_curve() -> list[dict[str, object]]:
+        """One row per completed cycle. This is the M9 six-week clock (§M9).
+
+        `dict[str, object]`, not `dict[str, str]`. The row carries the
+        strategy's parameters as a nested object so drift can be computed
+        against the spec a cycle actually ran under, and the narrower
+        annotation turned every request into a 500 the moment the first cycle
+        wrote one — a response the endpoint produced correctly and then refused
+        to serialise.
+        """
         return PaperStateStore(DEFAULT_STATE_DIR).equity_history()
 
     @router.get("/paper/status", response_model=PaperStatus, dependencies=[ReadAccess])

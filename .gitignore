@@ -66,7 +66,13 @@ api.log
 web.log
 *_demo.log
 
-paper/
+# The paper book's state, which is data and belongs to this machine.
+#
+# Anchored to the repo root. Unanchored, `paper/` matches a directory of that
+# name at any depth -- including `trading/paper/`, which is the simulation's
+# source code. Those modules are tracked only because they predate the rule,
+# and a new one added beside them would have been silently untracked.
+/paper/
 
 # Scheduled-task output. Local operational record, not source.
 logs/

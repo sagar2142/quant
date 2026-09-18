@@ -248,7 +248,14 @@ class PaperStateStore:
                 continue
         return rows[-limit:] if limit > 0 else rows
 
-    def equity_history(self) -> list[dict[str, str]]:
+    def equity_history(self) -> list[dict[str, object]]:
+        """Every cycle row, as written.
+
+        `object`, not `str`: a row carries the strategy's parameters as a
+        nested mapping so drift can be computed against the spec the cycle
+        actually ran under. The narrower annotation was written before that
+        field existed and quietly became false when it was added.
+        """
         if not self.log_path.is_file():
             return []
         lines = self.log_path.read_text(encoding="utf-8").splitlines()
