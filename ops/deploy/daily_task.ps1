@@ -38,10 +38,15 @@ Write-Log "start   ingest"
 $env:PYTHONPATH = $repo
 # 2>&1 because the exchanges' failures arrive on stderr and a log missing them
 # would show a clean run that fetched nothing.
-$output = & $python -m apps.cli.daily --events --alerts --pause 1.0 2>&1
+# Streamed, not collected. Assigning the output to a variable holds every
+# line in memory until the command returns, so a run that is killed part way
+# -- a laptop going to sleep at 19:20, which is the ordinary case here --
+# writes nothing at all. The log then shows the start line and silence, which
+# is indistinguishable from a run that hung. Tee-Object appends each line as
+# it arrives, so whatever the run reached is on disk.
+& $python -m apps.cli.daily --events --alerts --pause 1.0 2>&1 |
+    ForEach-Object { "        " + $_ } | Tee-Object -FilePath $log -Append | Out-Null
 $code = $LASTEXITCODE
-
-foreach ($line in $output) { Add-Content -Path $log -Value ("        " + $line) }
 
 if ($code -eq 0) {
     Write-Log "ok      ingest complete"
@@ -54,9 +59,9 @@ if ($code -eq 0) {
     # Only after a clean ingest: a cycle on a stale panel would trade
     # yesterday's prices and record the result as today's.
     Write-Log "start   simulation cycle"
-    $cycle = & $python -m apps.cli.paper --top 30 2>&1
+    & $python -m apps.cli.paper --top 30 2>&1 |
+        ForEach-Object { "        " + $_ } | Tee-Object -FilePath $log -Append | Out-Null
     $cycleCode = $LASTEXITCODE
-    foreach ($line in $cycle) { Add-Content -Path $log -Value ("        " + $line) }
 
     if ($cycleCode -eq 2) {
         # A reconciliation halt. It survives restarts and only a human clears
