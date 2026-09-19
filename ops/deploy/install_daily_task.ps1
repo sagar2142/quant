@@ -21,8 +21,19 @@
 # not woken deliberately: a laptop that starts fetching bhavcopies at quarter
 # past seven while shut in a bag is worse behaviour than a lake that catches up
 # an hour later, and the planner fetches whatever is missing either way.
+#
+# Pass -Wake on a machine that stays put. It sets WakeToRun, which brings the
+# box out of sleep at 19:15 rather than waiting for someone to open it. It does
+# nothing for a machine that is shut down or hibernated, and nothing for a
+# laptop in a bag except drain it, which is why it is opt-in.
+#
+# KILLED RUNS are a different failure and are fixed in daily_task.ps1, not
+# here. A run that had started was being torn down when the machine slept --
+# exit 0xC000013A, no log line, indistinguishable from a hang. The script now
+# holds the system awake for its own duration. Waking the machine would not
+# have helped that: it was already awake when it started.
 
-param([switch]$Remove)
+param([switch]$Remove, [switch]$Wake)
 
 $ErrorActionPreference = "Stop"
 $name = "neutron-daily"
@@ -59,13 +70,16 @@ $trigger = New-ScheduledTaskTrigger -Weekly `
 # KILL a running one the moment the charger comes out. Either way the run is
 # skipped and nothing says so -- the lake simply stops advancing. An ingest is
 # a minute of network, not a render farm.
-$settings = New-ScheduledTaskSettingsSet `
-    -StartWhenAvailable `
-    -DontStopOnIdleEnd `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 2) `
-    -MultipleInstances IgnoreNew
+$settingsArgs = @{
+    StartWhenAvailable        = $true
+    DontStopOnIdleEnd         = $true
+    AllowStartIfOnBatteries   = $true
+    DontStopIfGoingOnBatteries = $true
+    ExecutionTimeLimit        = (New-TimeSpan -Hours 2)
+    MultipleInstances         = "IgnoreNew"
+}
+if ($Wake) { $settingsArgs["WakeToRun"] = $true }
+$settings = New-ScheduledTaskSettingsSet @settingsArgs
 
 Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
     -Settings $settings -Description "Neutron: fetch every feed's missing sessions" `
@@ -74,6 +88,13 @@ Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
 Write-Host ""
 Write-Host "  registered '$name' -- weekdays 19:15 IST" -ForegroundColor Green
 Write-Host "  runs on battery, and is not stopped by unplugging"
+if ($Wake) {
+    Write-Host "  wakes the machine at 19:15 (-Wake)"
+} else {
+    Write-Host "  does not wake the machine; a missed run starts when it next wakes"
+    Write-Host "  pass -Wake on a desktop that sleeps but stays plugged in"
+}
+Write-Host "  a run that has started holds the machine awake until it finishes"
 Write-Host "  log:    $(Join-Path $repo 'logs\daily.log')"
 Write-Host "  run it: Start-ScheduledTask -TaskName $name"
 Write-Host "  remove: ops\deploy\install_daily_task.ps1 -Remove"

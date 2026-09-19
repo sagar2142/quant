@@ -29,11 +29,51 @@ function Write-Log($message) {
     Write-Host $line
 }
 
+# KEEP THE MACHINE AWAKE WHILE THIS RUNS.
+#
+# The failure this fixes: the run started at 19:20, the laptop slept, Windows
+# tore down the console, and Task Scheduler recorded 0xC000013A -- the exit
+# code for a closed console. Nothing was written to the log, because the run
+# never reached its next line. From the outside it was indistinguishable from
+# a run that hung, and the lake simply stopped advancing.
+#
+# `SetThreadExecutionState` with ES_SYSTEM_REQUIRED tells Windows the machine
+# is busy. ES_CONTINUOUS makes that hold until it is cleared rather than for
+# one poll. ES_DISPLAY_REQUIRED is deliberately NOT set: the screen may sleep,
+# and a lit monitor all night is not what anyone wants from an ingest.
+#
+# This does not fight a lid close or a deliberate shutdown, and it should not.
+# It covers the idle-sleep case, which is the one that was killing the run.
+$awakeSignature = @'
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint SetThreadExecutionState(uint esFlags);
+'@
+$Awake = Add-Type -MemberDefinition $awakeSignature -Name "Power" -Namespace "Neutron" -PassThru
+$ES_CONTINUOUS = [uint32]"0x80000000"
+$ES_SYSTEM_REQUIRED = [uint32]"0x00000001"
+
+function Start-KeepAwake {
+    $previous = $Awake::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED)
+    if ($previous -eq 0) {
+        # Reported, not fatal. A run that cannot pin the machine awake is
+        # still worth attempting -- it just might not finish, and the log
+        # should say that was possible.
+        Write-Log "WARN    could not hold the machine awake; a sleep will kill this run"
+    }
+}
+
+function Stop-KeepAwake {
+    # Released explicitly. Left set, it would keep the machine awake until the
+    # next reboot -- a worse bug than the one being fixed.
+    [void]$Awake::SetThreadExecutionState($ES_CONTINUOUS)
+}
+
 if (-not (Test-Path $python)) {
     Write-Log "FAILED  no virtualenv at $python"
     exit 1
 }
 
+Start-KeepAwake
 Write-Log "start   ingest"
 $env:PYTHONPATH = $repo
 # 2>&1 because the exchanges' failures arrive on stderr and a log missing them
@@ -98,4 +138,5 @@ if (Test-Path $log) {
     Set-Content -Path $log -Value $kept
 }
 
+Stop-KeepAwake
 exit $code
