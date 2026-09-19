@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from core.config import settings
+from ops.attestations import AttestationStore, slug_for
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -124,6 +125,69 @@ def machine_checks() -> list[Check]:
     return checks
 
 
+#: Consecutive clean reconciliations the M9 gate asks for. One clean day proves
+#: nothing; a run of them is the claim worth making.
+RECONCILED_STREAK = 10
+
+#: Cycles the M9 gate asks for: six weeks of trading, five days a week.
+M9_CYCLES = 30
+
+
+def operational_checks() -> list[Check]:
+    """How far the run has actually got — MASTER_PLAN §M9.
+
+    **Reported apart from the code gates, and not counted with them.** These
+    measure a run in progress rather than a defect: "you have traded six of
+    thirty sessions" is the expected state for weeks, and folding it into the
+    mechanical result would leave the checklist red throughout. A checklist
+    that is always red is one nobody reads, which is the failure the
+    attestation section was written to avoid in the first place.
+
+    They were human attestations until the log could answer them. Both now
+    have a field behind them, so neither needs a person to vouch for it.
+    """
+    from trading.paper.state import PaperStateStore  # noqa: PLC0415 - trading layer
+
+    rows = PaperStateStore(REPO / "paper").equity_history()
+    checks: list[Check] = []
+
+    cycles = len(rows)
+    checks.append(
+        Check(
+            "paper run has reached six weeks",
+            cycles >= M9_CYCLES,
+            f"{cycles}/{M9_CYCLES} cycles recorded",
+        )
+    )
+
+    # Counted from the end backwards: the question is whether the books agree
+    # *now* and have agreed since, not whether they ever managed a run of ten.
+    # `None` breaks the streak rather than extending it -- a cycle that could
+    # not reconcile has not reconciled cleanly.
+    streak = 0
+    for row in reversed(rows):
+        if row.get("reconciled") is not True:
+            break
+        streak += 1
+    unrecorded = sum(1 for row in rows if "reconciled" not in row)
+    detail = f"{streak}/{RECONCILED_STREAK} consecutive clean"
+    if unrecorded:
+        detail += f"; {unrecorded} cycle(s) predate the record"
+    checks.append(Check("reconciliation clean run", streak >= RECONCILED_STREAK, detail))
+
+    return checks
+
+
+#: How long an attestation counts for, by slug.
+#:
+#: Only the items whose wording carries a period are here. "Kill switch tested
+#: this month" is a claim about the last few weeks and means nothing older than
+#: that; "legal advice obtained" does not expire on a timer, and inventing one
+#: would manufacture a red line nobody agreed to.
+ATTESTATION_VALIDITY = {
+    "kill-switch-tested-this-month": 31,
+}
+
 #: Things no test can establish. Printed for explicit attestation, with the
 #: reason each one matters, because an unread checkbox is worse than none.
 HUMAN_ATTESTATIONS = [
@@ -143,10 +207,6 @@ HUMAN_ATTESTATIONS = [
         "API terms, rate limits and redistribution rules for anything you store.",
     ),
     (
-        "6+ weeks of continuous paper trading completed",
-        "The M9 gate. Not compressible — drift only exists once generated.",
-    ),
-    (
         "Paper-vs-backtest drift explained",
         "The single most informative metric the system produces (§35). "
         "Unexplained drift means the backtest is not describing reality.",
@@ -154,10 +214,6 @@ HUMAN_ATTESTATIONS = [
     (
         "Kill switch tested this month",
         "An untested kill switch is not a kill switch (§8).",
-    ),
-    (
-        "Reconciliation clean for 10+ consecutive sessions",
-        "One clean day proves nothing.",
     ),
     (
         "Drawdown ladder numbers pre-committed in writing",
@@ -176,6 +232,39 @@ HUMAN_ATTESTATIONS = [
         "Re-read your own gauntlet output as a sceptic. Try to break it.",
     ),
 ]
+
+
+def print_attestations() -> list[str]:
+    """Print the human section and return what is still outstanding.
+
+    Three states, not one box: never attested, attested on a date, or attested
+    and since expired. Expired reads differently from never -- it is a renewal
+    rather than a first pass, and the checklist should not lose that.
+    """
+    print("\n── human attestation required " + "─" * 42)
+    print("  These cannot be verified by any test. Read each one.\n")
+
+    recorded = AttestationStore().records()
+    outstanding: list[str] = []
+    for title, why in HUMAN_ATTESTATIONS:
+        found = recorded.get(slug_for(title))
+        if found is not None and found.is_current():
+            print(f"  [x] {title}")
+            print(f"        attested: {found.describe()}")
+            if found.note:
+                print(f"        note: {found.note}")
+            print("")
+            continue
+        outstanding.append(title)
+        print(f"  [ ] {title}")
+        if found is not None:
+            print(f"        {found.describe()}")
+        print(f"        {why}\n")
+
+    signed = len(HUMAN_ATTESTATIONS) - len(outstanding)
+    print(f"  {signed}/{len(HUMAN_ATTESTATIONS)} attested.  Record one with:")
+    print("      python -m apps.cli.attest --list")
+    return outstanding
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -200,11 +289,20 @@ def run(argv: list[str] | None = None) -> int:
 
     failed = [c for c in checks if not c.passed]
 
-    print("\n── human attestation required " + "─" * 42)
-    print("  These cannot be verified by any test. Read each one.\n")
-    for title, why in HUMAN_ATTESTATIONS:
-        print(f"  [ ] {title}")
-        print(f"        {why}\n")
+    # Reported, never counted with the gates above. A run in progress is not a
+    # defect, and a checklist that stays red for six weeks stops being read.
+    print("\n── run in progress " + "─" * 53)
+    operational = operational_checks()
+    for check in operational:
+        print(check.format())
+    print("  Not counted below: these measure how far the run has got, not")
+    print("  whether the code is sound.")
+
+    outstanding = print_attestations()
+
+    signed = len(HUMAN_ATTESTATIONS) - len(outstanding)
+    print(f"  {signed}/{len(HUMAN_ATTESTATIONS)} attested.  Record one with:")
+    print("      python -m apps.cli.attest --list")
 
     print("─" * 72)
     if failed:
@@ -214,6 +312,8 @@ def run(argv: list[str] | None = None) -> int:
         return 1
 
     print("Mechanical checks pass.")
+    if outstanding:
+        print(f"{len(outstanding)} attestation(s) outstanding.")
     print(
         "\nThis does NOT authorise live trading. It reports that the machine is "
         "ready.\nThe decision to deploy capital is yours, and it belongs after "
