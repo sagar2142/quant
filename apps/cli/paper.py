@@ -264,6 +264,10 @@ def persist_outcome(
         state.portfolio.fees_paid,
         strategy=strategy.name if strategy else "",
         parameters=dict(strategy.spec.parameters) if strategy else {},
+        # None when the check did not run at all. A cycle that could not
+        # reconcile has not reconciled cleanly, and the streak must not treat
+        # the two the same way.
+        reconciled=report.reconciliation.is_clean if report.reconciliation else None,
     )
     # After the state, for the same reason the state comes before the alert: a
     # failure here loses a blotter row, which is recoverable, while a failure

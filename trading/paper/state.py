@@ -166,6 +166,7 @@ class PaperStateStore:
         *,
         strategy: str = "",
         parameters: dict[str, object] | None = None,
+        reconciled: bool | None = None,
     ) -> None:
         """One NDJSON line per cycle. This is what drift analysis reads (§35).
 
@@ -175,6 +176,10 @@ class PaperStateStore:
             cash: Uninvested cash.
             fees: Cumulative fees paid.
             strategy: The strategy's name, and `parameters` its full spec.
+            reconciled: Whether the cycle's books agreed. `None` means the
+                check did not run, which is not the same as agreeing -- and
+                the streak counter treats it as breaking the run rather than
+                extending it.
 
         **The spec is written with every row, not assumed.** Drift compares this
         curve against a backtest of the same strategy over the same sessions,
@@ -196,6 +201,11 @@ class PaperStateStore:
                 "fees_paid": str(fees),
                 "strategy": strategy,
                 "parameters": parameters or {},
+                # Written per cycle because the streak is what matters and the
+                # state file holds only the latest. "Clean for ten consecutive
+                # sessions" was a human attestation for want of this one field;
+                # one clean day proves nothing, and nothing recorded the rest.
+                "reconciled": reconciled,
             }
         )
         with self.log_path.open("a", encoding="utf-8") as handle:
