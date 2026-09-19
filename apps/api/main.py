@@ -32,6 +32,7 @@ from apps.api.auth import ReadAccess, WriteAccess
 from apps.api.book import DEFAULT_STATE_DIR, _latest_marks, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
+from apps.api.drift import build_drift_router
 from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
 from apps.api.lab import build_lab_router
@@ -228,6 +229,9 @@ def create_app(
     # Risk limits and the paper book. Read-only; the console's ops screens had
     # no source at all before this and rendered blank.
     app.include_router(build_book_router())
+    # Its own route because it runs a backtest. The console's poll
+    # must not carry seconds of work every second (35).
+    app.include_router(build_drift_router(DEFAULT_STATE_DIR))
     # The fast research loop: score a signal without backtesting it.
     app.include_router(build_research_router())
     # Derivatives. Their own store and their own identity — a contract is

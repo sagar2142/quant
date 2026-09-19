@@ -34,6 +34,33 @@ interface RunningJob {
   result: { exit_code?: number; output?: string[] } | null;
 }
 
+/**
+ * A rate as a signed percentage, or an em dash.
+ *
+ * Null means unmeasured, and an unmeasured drift is not a drift of zero --
+ * rendering it as "0.00%" would read as the two curves agreeing when in fact
+ * nothing looked.
+ */
+function pct(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "—";
+  return `${value >= 0 ? "+" : ""}${(value * 100).toFixed(2)}%`;
+}
+
+interface Drift {
+  measurable: boolean;
+  reason: string;
+  sessions: number;
+  sessions_required: number;
+  paper_return: number | null;
+  backtest_return: number | null;
+  gap: number | null;
+  tracking_error: number | null;
+  mean_drift: number | null;
+  worst_session: string | null;
+  worst_gap: number | null;
+  paper_ahead: boolean;
+}
+
 interface PaperStatus {
   started: boolean;
   cycles: number;
@@ -86,6 +113,23 @@ export function SystemPanel() {
   const [health, setHealth] = useState<Health | null>(null);
   const [options, setOptions] = useState<number | null>(null);
   const [paper, setPaper] = useState<PaperStatus | null>(null);
+  // Fetched on its own, not in the batch above: it replays the strategy over
+  // the panel, which is seconds of work. The API caches it against the cycle
+  // log, so asking again costs nothing until another cycle lands.
+  const [drift, setDrift] = useState<Drift | null>(null);
+  const [driftBusy, setDriftBusy] = useState(false);
+
+  const loadDrift = useCallback(async () => {
+    setDriftBusy(true);
+    try {
+      const response = await fetch("/api/paper/drift");
+      setDrift(response.ok ? ((await response.json()) as Drift) : null);
+    } catch {
+      setDrift(null);
+    } finally {
+      setDriftBusy(false);
+    }
+  }, []);
   const [job, setJob] = useState<RunningJob | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -343,9 +387,86 @@ export function SystemPanel() {
               {paper.halted && (
                 <p className="analytics-note text-critical">{paper.halt_reason}</p>
               )}
-              {paper.drift_reason && (
-                <p className="block-note">Drift vs backtest: {paper.drift_reason}</p>
-              )}
+              <div className="drift">
+                <header className="panel-header">
+                  Drift vs backtest
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => void loadDrift()}
+                    disabled={driftBusy}
+                  >
+                    {driftBusy ? "measuring…" : drift ? "re-measure" : "measure"}
+                  </button>
+                </header>
+
+                {!drift && !driftBusy && (
+                  <p className="block-note">
+                    {paper.drift_reason ||
+                      "The one comparison where reality gets a vote. Runs a backtest, so it is not in the poll."}
+                  </p>
+                )}
+
+                {drift && !drift.measurable && (
+                  <p className="block-note">
+                    Not measurable — {drift.reason} ({drift.sessions} of {drift.sessions_required}{" "}
+                    session{drift.sessions === 1 ? "" : "s"}).
+                  </p>
+                )}
+
+                {drift?.measurable && (
+                  <>
+                    <dl className="stats">
+                      <div className="stat">
+                        <dt>sessions</dt>
+                        <dd className="mono">{drift.sessions}</dd>
+                      </div>
+                      <div className="stat">
+                        <dt>paper</dt>
+                        <dd className="mono">{pct(drift.paper_return)}</dd>
+                      </div>
+                      <div className="stat">
+                        <dt>backtest</dt>
+                        <dd className="mono">{pct(drift.backtest_return)}</dd>
+                      </div>
+                      <div className="stat">
+                        <dt>gap</dt>
+                        {/* Negative is expected: paper pays costs the model
+                            only estimated. Positive is the alarming one. */}
+                        <dd className={drift.paper_ahead ? "mono text-critical" : "mono"}>
+                          {pct(drift.gap)}
+                        </dd>
+                      </div>
+                      <div className="stat">
+                        <dt>tracking error</dt>
+                        <dd className="mono">{pct(drift.tracking_error)}</dd>
+                      </div>
+                      <div className="stat">
+                        <dt>worst session</dt>
+                        {/* Date and size on one line each: three wrapped
+                            fragments read as three different numbers. */}
+                        <dd className="mono">{drift.worst_session ?? "—"}</dd>
+                      </div>
+                      <div className="stat">
+                        <dt>worst gap</dt>
+                        <dd className="mono">{pct(drift.worst_gap)}</dd>
+                      </div>
+                    </dl>
+                    {drift.paper_ahead && (
+                      <p className="analytics-note text-critical">
+                        The paper book beat the model, which is worse than trailing it: the
+                        backtest was pessimistic in a way nobody designed, and that usually
+                        means the two are not running the same strategy.
+                      </p>
+                    )}
+                    <p className="block-note">
+                      Tracking error is the headline, not the gap. Two curves can end in the
+                      same place having disagreed every session, and that is a broken model
+                      rather than a working one.
+                    </p>
+                  </>
+                )}
+              </div>
             </>
           ) : (
             <p className="empty">API unavailable.</p>

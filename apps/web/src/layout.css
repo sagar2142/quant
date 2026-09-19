@@ -1268,3 +1268,11 @@ table.grid td:first-child {
   border-top: 1px solid var(--border);
   padding-top: var(--space-4);
 }
+
+/* The drift block sits inside the paper panel and is a separate reading, so it
+   gets a rule above it rather than more whitespace. */
+.drift {
+  margin-top: 12px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
