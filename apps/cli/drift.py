@@ -1,0 +1,300 @@
+"""Paper against backtest, on the sessions both actually traded — §M9, §35.
+
+**The one comparison where reality gets a vote.** Every other number this
+system produces is computed from the panel twice: a backtest and its statistics
+read the same history, so an error in the history is invisible to both. Paper
+trading is the first measurement taken forward, against sessions nobody chose,
+through the code path that will place real orders. The gap between the two is
+the only evidence that the model describes the world rather than itself.
+
+**The strategy is rebuilt from the log, never from today's defaults.** Each
+cycle writes its full spec beside its equity, and this reads that spec back. A
+drift number computed against whatever the flags happen to be this morning is
+not a small error — it is a comparison between two different strategies,
+reported as a property of one.
+
+**A spec that changed mid-run is refused, not averaged.** The curve either side
+of a parameter change is two experiments. Splicing them produces a tracking
+error that describes the change rather than the model, and it would be read as
+the model.
+
+**The comparison opens where the paper book opened.** The model runs over the
+whole panel, because it needs the lookback, but only sessions the paper book
+also traded are compared — and the model's cash is set to the paper book's
+equity at that first shared session, so the two are the same size when the
+window opens. A model carrying a different book into the comparison produces a
+gap that is arithmetic rather than execution.
+
+What the gap means: the two run the same strategy over the same sessions, so
+they should differ only in what the backtest models rather than observes —
+fees, slippage, the assumed fill against the real one, and the order a risk
+limit blocked. A small negative gap is the cost of being real. A positive one
+is worse than a large negative one: it means the model was pessimistic in a way
+nobody designed, which usually means the two are not running the same strategy.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+
+import polars as pl
+
+from apps.cli.backtest import build_universe, load_actions, load_panel, nse_instrument
+from core.config import settings
+from core.instruments import InstrumentId
+from data.store.bars import NoDataError
+from data.store.panel import PanelStore
+from engine.backtest import BacktestConfig, BacktestEngine
+from engine.backtest.context import MarketModel
+from engine.backtest.fills import NextOpenFill
+from engine.costs.india import NseEquityCostModel
+from quant.math.metrics.drift import DriftReport, compare_curves
+from quant.strategies.baselines import CrossSectionalMomentum
+from trading.paper.state import PaperStateStore
+
+__all__ = ["DEFAULT_TOP", "SpecMismatchError", "format_report", "measure_drift", "run"]
+
+#: Universe size the paper cycle runs with, and so the one the model must use.
+#: A model ranking a different number of names holds different weights.
+DEFAULT_TOP = 30
+
+#: Fields a rebuild needs before it is the same strategy.
+#:
+#: `gross` and `max_position` are on the list because they size the book, and a
+#: rebuild that falls back to their defaults holds different weights on every
+#: session. Rows written before those were logged ran under the old uncapped
+#: weighting — which was rejecting nearly every order — so they are refused
+#: with a reason rather than compared against a model that never had the
+#: problem.
+REQUIRED_SPEC = ("lookback_bars", "skip_bars", "top_fraction", "gross", "max_position")
+
+
+class SpecMismatchError(RuntimeError):
+    """The cycles were not all run under one rebuildable strategy."""
+
+
+def paper_curve(store: PaperStateStore) -> dict[date, float]:
+    """Session to closing equity, from the cycle log.
+
+    float64 because this is about to become a statistic (§14.1.2). The money on
+    disk stays a decimal string, which is what it is read from.
+
+    A malformed row is skipped rather than guessed at: one missing session costs
+    one point of overlap, where an invented one corrupts the comparison.
+    """
+    curve: dict[date, float] = {}
+    for row in store.equity_history():
+        session = str(row.get("session") or "")
+        if not session:
+            continue
+        try:
+            curve[date.fromisoformat(session)] = float(str(row["equity"]))
+        except (KeyError, ValueError):
+            continue
+    return curve
+
+
+def recorded_spec(store: PaperStateStore) -> dict[str, object]:
+    """The strategy every cycle was run under.
+
+    Raises:
+        SpecMismatchError: if the cycles disagree, or carry no spec at all.
+    """
+    seen = set()
+    for row in store.equity_history():
+        if not row.get("strategy"):
+            continue
+        parameters = row.get("parameters")
+        fields = dict(parameters) if isinstance(parameters, dict) else {}
+        seen.add(json.dumps({"strategy": row["strategy"], **fields}, sort_keys=True, default=str))
+
+    if not seen:
+        raise SpecMismatchError(
+            "the cycle log carries no strategy spec, so there is nothing to "
+            "rebuild — the parameters would have to be guessed, and a drift "
+            "number against guessed parameters describes a different strategy"
+        )
+    if len(seen) > 1:
+        raise SpecMismatchError(
+            f"the log holds {len(seen)} different strategy specs; the curve "
+            "either side of a parameter change is two experiments, and a "
+            "tracking error across the join describes the change, not the model"
+        )
+    return dict(json.loads(seen.pop()))
+
+
+def strategy_from(spec: dict[str, object]) -> CrossSectionalMomentum:
+    """Rebuild the strategy the paper cycles ran.
+
+    Every field comes from the log. Nothing falls back to a default, because a
+    default that silently differs from what was traded is exactly the failure
+    this module exists to detect — and it would be invisible in the result.
+    """
+    name = str(spec.get("strategy") or "")
+    if name != "xs_momentum":
+        raise SpecMismatchError(
+            f"no rebuild is defined for strategy {name!r}; add one here rather "
+            "than comparing against an approximation of it"
+        )
+    missing = [field for field in REQUIRED_SPEC if field not in spec]
+    if missing:
+        raise SpecMismatchError(
+            f"the recorded spec is missing {missing}; cycles written before "
+            "those were logged cannot be rebuilt exactly"
+        )
+    return CrossSectionalMomentum(
+        lookback_bars=int(str(spec["lookback_bars"])),
+        skip_bars=int(str(spec["skip_bars"])),
+        top_fraction=Decimal(str(spec["top_fraction"])),
+        gross=Decimal(str(spec["gross"])),
+        long_only=bool(spec.get("long_only", True)),
+        max_position=Decimal(str(spec["max_position"])),
+    )
+
+
+def backtest_curve(
+    history: pl.DataFrame,
+    panel: PanelStore,
+    spec: dict[str, object],
+    initial_cash: Decimal,
+    top: int,
+) -> dict[date, float]:
+    """The same strategy over the same panel, as the model said it would go.
+
+    Corporate actions are on, as they are for any honest backtest: a split the
+    model ignores becomes a price gap it reads as a return, and the paper book
+    would be blamed for the difference.
+    """
+    universe = build_universe(panel, top)
+    if not universe:
+        return {}
+
+    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
+    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in universe}
+    costs = NseEquityCostModel()
+
+    engine = BacktestEngine(
+        strategy=strategy_from(spec),
+        market=MarketModel(
+            cost_model=costs,
+            fill_model=NextOpenFill(costs),
+            instruments=instruments,
+            actions=load_actions(instruments, symbols, enabled=True),
+        ),
+        config=BacktestConfig(initial_cash=initial_cash),
+    )
+    curve = engine.run(history, universe=universe).equity_curve
+    if curve.is_empty():
+        return {}
+    return {
+        stamp.date(): float(equity)
+        for stamp, equity in zip(
+            curve["event_time"].to_list(), curve["equity"].to_list(), strict=True
+        )
+    }
+
+
+def measure_drift(
+    store: PaperStateStore,
+    lake: Path | None = None,
+    top: int = DEFAULT_TOP,
+) -> DriftReport:
+    """Compare the paper book against a backtest of the same strategy.
+
+    Returns:
+        A report, which may carry no numbers. Check `measurable` before reading
+        them: an unmeasured drift and a drift of zero are opposite findings, and
+        `reason` says which one this is.
+    """
+    paper = paper_curve(store)
+    if not paper:
+        return DriftReport(sessions=0, reason="no paper cycles have been recorded")
+
+    try:
+        spec = recorded_spec(store)
+    except SpecMismatchError as exc:
+        return DriftReport(sessions=len(paper), reason=str(exc))
+
+    panel = PanelStore(lake if lake is not None else settings.lake, venue="NSE")
+    try:
+        history = load_panel(panel)
+    except NoDataError as exc:
+        return DriftReport(sessions=len(paper), reason=str(exc))
+    if history.is_empty():
+        return DriftReport(sessions=len(paper), reason="the panel is empty")
+
+    # The model opens the comparison window the same size as the paper book.
+    # Its own earlier sessions are the lookback it needs and describe a book the
+    # paper one never held, so they are dropped below rather than compared.
+    opening = Decimal(str(paper[min(paper)]))
+
+    try:
+        model = backtest_curve(history, panel, spec, opening, top)
+    except SpecMismatchError as exc:
+        return DriftReport(sessions=len(paper), reason=str(exc))
+    if not model:
+        return DriftReport(
+            sessions=len(paper),
+            reason="the backtest produced no curve — not enough history for the lookback",
+        )
+
+    first = min(paper)
+    return compare_curves(paper, {d: v for d, v in model.items() if d >= first})
+
+
+def format_report(report: DriftReport) -> str:
+    """The report, as the CLI prints it."""
+    if not report.measurable:
+        return f"  not measurable — {report.reason}"
+
+    lines = [
+        f"  sessions compared : {report.sessions}",
+        f"  paper return      : {report.paper_return:+.2%}",
+        f"  backtest return   : {report.backtest_return:+.2%}",
+        f"  gap               : {report.gap:+.2%}",
+        f"  tracking error    : {report.tracking_error:.2%} annualised",
+        f"  mean drift        : {report.mean_drift:+.2%} annualised",
+    ]
+    if report.worst_session is not None:
+        lines.append(f"  worst session     : {report.worst_session}  {report.worst_gap:+.2%}")
+    if report.gap > 0:
+        lines.append("")
+        lines.append("  The paper book beat the model, which is worse than trailing it.")
+        lines.append("  The backtest was pessimistic in a way nobody designed, and that")
+        lines.append("  usually means the two are not running the same strategy.")
+    return "\n".join(lines)
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Paper against backtest — the drift that decides M9 (MASTER_PLAN 35)"
+    )
+    parser.add_argument("--state-dir", type=Path, default=Path("paper"))
+    parser.add_argument("--lake", default=None)
+    parser.add_argument("--top", type=int, default=DEFAULT_TOP, help="Universe size")
+    return parser.parse_args(argv)
+
+
+def run(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    store = PaperStateStore(args.state_dir)
+    report = measure_drift(store, Path(args.lake) if args.lake else None, args.top)
+
+    print("")
+    print("PAPER vs BACKTEST")
+    print("")
+    print(format_report(report))
+    print("")
+    # Not measurable is not a failure. It is the honest state of a run that has
+    # not produced enough sessions yet, and a non-zero exit would make the
+    # scheduler treat waiting as breakage.
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

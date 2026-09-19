@@ -71,6 +71,19 @@ if ($code -eq 0) {
         Write-Log "FAILED  cycle exit $cycleCode"
     } else {
         Write-Log "ok      cycle complete"
+
+        # The drift measurement, appended to the same log as the cycle that
+        # produced it. It is the metric M9 turns on (35), and a number nobody
+        # looks at until the gate is due is a number nobody can explain when
+        # it is. Recorded every night so the series exists rather than a
+        # single reading taken at the end.
+        #
+        # Not gated on being measurable: "6 of 10 sessions" is the honest
+        # state of a run in progress and belongs in the log too.
+        Write-Log "start   drift vs backtest"
+        & $python -m apps.cli.drift --top 30 2>&1 |
+            ForEach-Object { "        " + $_ } | Tee-Object -FilePath $log -Append | Out-Null
+        Write-Log "ok      drift recorded"
     }
 } else {
     # Non-zero means a feed that was due went unfetched. Named rather than
