@@ -11,7 +11,7 @@
  * green ticks teaches an operator to stop reading it.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { Logo } from "./Logo";
 
@@ -65,6 +65,15 @@ export function AccountSettings({
   const broker = "groww";
   const [apiKey, setApiKey] = useState("");
   const [apiSecret, setApiSecret] = useState("");
+  // Read at submit rather than trusted from state.
+  //
+  // A password manager fills these fields in the DOM without firing React's
+  // change event, so the inputs show dots while `apiKey` and `apiSecret` are
+  // still empty strings. The button was disabled on those empty strings, which
+  // produced the worst possible symptom: a filled-looking form with a dead
+  // button and nothing anywhere saying why.
+  const keyRef = useRef<HTMLInputElement>(null);
+  const secretRef = useRef<HTMLInputElement>(null);
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -88,6 +97,22 @@ export function AccountSettings({
   };
 
   const storeKeys = async () => {
+    // Whatever is actually in the fields, however it got there.
+    const key = keyRef.current?.value ?? apiKey;
+    const secret = secretRef.current?.value ?? apiSecret;
+    if (!key || !secret) {
+      // Said out loud rather than expressed as a greyed-out button. A control
+      // that is dead for a reason the page never states reads as broken.
+      setMessage(
+        !key && !secret
+          ? "Enter the API key and secret."
+          : !key
+            ? "The API key is empty."
+            : "The secret key is empty.",
+      );
+      return;
+    }
+
     setBusy(true);
     setMessage("");
     try {
@@ -96,8 +121,8 @@ export function AccountSettings({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           broker,
-          api_key: apiKey,
-          api_secret: apiSecret,
+          api_key: key,
+          api_secret: secret,
         }),
       });
       const payload = await response.json();
@@ -125,6 +150,8 @@ export function AccountSettings({
       // back, so a populated form is the one place they remain visible.
       setApiKey("");
       setApiSecret("");
+      if (keyRef.current) keyRef.current.value = "";
+      if (secretRef.current) secretRef.current.value = "";
       setMessage(`${broker} credentials stored`);
     } finally {
       setBusy(false);
@@ -365,6 +392,20 @@ export function AccountSettings({
             <section>
               <h2>Broker API</h2>
 
+              {/* Said here, beside the form it blocks. Profile and preferences
+                  hide themselves when signed out; this section did not, so it
+                  rendered a form that accepted typing and a button that could
+                  never fire, with the only explanation at the top of the panel
+                  and usually scrolled out of view. Credentials are encrypted
+                  per account -- signed out there is no account to attach them
+                  to, and no key to encrypt them with. */}
+              {!account && (
+                <p className="account-warning">
+                  Sign in to store broker credentials. They are encrypted against your
+                  account, so there is nowhere to keep them until you have one.
+                </p>
+              )}
+
               {vault && !vault.encryption_available && (
                 <p className="account-warning">
                   <code>NEUTRON_SECRET_KEY</code> is not set. Credentials cannot be stored without
@@ -400,10 +441,14 @@ export function AccountSettings({
               <label>
                 <span>API key</span>
                 <input
-                  value={apiKey}
+                  ref={keyRef}
+                  defaultValue={apiKey}
                   type="password"
                   autoComplete="off"
-                  placeholder="From Groww → Trading APIs"
+                  disabled={!account}
+                  placeholder={
+                    account ? "From Groww → Trading APIs" : "Sign in first"
+                  }
                   onChange={(event) => setApiKey(event.target.value)}
                 />
               </label>
@@ -411,10 +456,14 @@ export function AccountSettings({
               <label>
                 <span>Secret key</span>
                 <input
-                  value={apiSecret}
+                  ref={secretRef}
+                  defaultValue={apiSecret}
                   type="password"
                   autoComplete="off"
-                  placeholder="Shown once when the key is created"
+                  disabled={!account}
+                  placeholder={
+                    account ? "Shown once when the key is created" : "Sign in first"
+                  }
                   onChange={(event) => setApiSecret(event.target.value)}
                 />
                 <small>
@@ -423,13 +472,17 @@ export function AccountSettings({
                 </small>
               </label>
 
+              {/* The label carries the reason, because a disabled button
+                  receives no mouse events and so can never show a tooltip.
+                  "Store encrypted" greyed out looks like a broken page; "Sign
+                  in to store" is the same state with the cause in it. */}
               <button
                 type="button"
                 className="primary"
-                disabled={busy || !account || !apiKey || !apiSecret}
+                disabled={busy || !account}
                 onClick={() => void storeKeys()}
               >
-                {busy ? "…" : "Store encrypted"}
+                {busy ? "…" : !account ? "Sign in to store" : "Store encrypted"}
               </button>
             </section>
           )}
