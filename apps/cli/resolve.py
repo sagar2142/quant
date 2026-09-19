@@ -287,10 +287,16 @@ def run(argv: list[str] | None = None) -> int:
             if verdict is None:
                 print(f"  [ SKIP  ] {str(statement)[:52]:<54} not a pre-registered question")
                 continue
+            # Every status the enum carries, not the three the judge usually
+            # returns. A missing key crashed the whole run part way through --
+            # after printing verdicts for the hypotheses ahead of it and
+            # writing none of them -- because one judge path returns ABANDONED
+            # and this dict did not know the word.
             mark = {
                 HypothesisStatus.CONFIRMED: "CONFIRM",
                 HypothesisStatus.REJECTED: "REJECT ",
                 HypothesisStatus.OPEN: " OPEN  ",
+                HypothesisStatus.ABANDONED: "ABANDON",
             }[verdict.status]
             print(f"  [{mark}] {str(statement)[:52]:<54} {verdict.reason}")
             if verdict.status is not HypothesisStatus.OPEN:
