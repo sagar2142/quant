@@ -157,7 +157,7 @@ class PaperStateStore:
 
     # ── equity log ──────────────────────────────────────────────────────────
 
-    def append_equity(  # noqa: PLR0913, PLR0917 - a cycle row is its fields
+    def append_equity(  # noqa: PLR0913 - a cycle row is its fields
         self,
         session: date,
         equity: Decimal,

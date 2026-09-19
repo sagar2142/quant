@@ -164,11 +164,19 @@ class CrossSectionalMomentum(Strategy):
                 name="xs_momentum",
                 universe="dynamic",
                 timeframe="1d",
+                # Every argument that changes the book, including the two
+                # that size it. The paper log writes this dict with each cycle
+                # so drift can rebuild the same strategy later (§35) -- and a
+                # spec missing `gross` or `max_position` rebuilds at the
+                # defaults, which is a different strategy holding different
+                # weights, not a small discrepancy.
                 parameters={
                     "lookback_bars": lookback_bars,
                     "skip_bars": skip_bars,
                     "top_fraction": str(top_fraction),
                     "long_only": long_only,
+                    "gross": str(gross),
+                    "max_position": str(max_position),
                 },
                 lookback=lookback_bars + 1,
                 max_position=max_position,

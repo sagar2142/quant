@@ -145,7 +145,6 @@ class CycleReport:
         return "\n".join(lines)
 
 
-
 def _cluster_exposure(
     notionals: dict[InstrumentId, Decimal], clusters: dict[InstrumentId, str]
 ) -> dict[str, Decimal]:
