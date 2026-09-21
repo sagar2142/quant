@@ -1,0 +1,146 @@
+"""The feed that carries current quarterly results — MASTER_PLAN §3.3, §6.
+
+The archive feed stops at the quarter ending December 2024, because SEBI's
+integrated filing replaced the standalone financial-result submission from
+March 2025. Nothing said so: the store held 45,090 filings, 95% with numbers,
+and a clean quality gate, every one of them old.
+
+These pin what that cost. A feed that truncates must not look like a quarter
+nobody reported in, and a filing whose symbol cannot be resolved must be named
+rather than written under a guessed identity.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+
+import polars as pl
+import pytest
+
+from data.feeds.nse_integrated import (
+    integrated_url,
+    parse_integrated,
+    resolve_isins,
+)
+from data.feeds.nse_results import ResultsFormatError
+
+
+def row(**over: object) -> dict[str, object]:
+    base = {
+        "symbol": "INTERARCH",
+        "cmName": "Interarch Building Solutions Limited",
+        "qe_Date": "31-Mar-2025",
+        "creation_Date": "19-Sep-2026 15:19:04",
+        "consolidated": "Standalone",
+        "audited": "Audited",
+        "xbrl": "https://nsearchives.nseindia.com/corporate/xbrl/INTEGRATED_FILING_INDAS_1",
+    }
+    return {**base, **over}
+
+
+def payload(rows: list[dict[str, object]], total: int | None = None) -> bytes:
+    body = {
+        "data": rows,
+        "page": -1,
+        "size": 20,
+        "totalCount": total if total is not None else len(rows),
+    }
+    return json.dumps(body).encode()
+
+
+class TestTheUrl:
+    def test_the_window_and_page_are_carried(self) -> None:
+        url = integrated_url("01-03-2025", "20-09-2026", page=3, size=50)
+        assert "from_date=01-03-2025" in url
+        assert "to_date=20-09-2026" in url
+        assert "page=3" in url
+        assert "size=50" in url
+
+
+class TestParsing:
+    def test_a_filing_becomes_a_store_row(self) -> None:
+        frame, total = parse_integrated(payload([row()]))
+        assert total == 1
+        got = frame.row(0, named=True)
+        assert got["symbol"] == "INTERARCH"
+        assert got["period_end"] == date(2025, 3, 31)
+        # Derived from the quarter end, three months back.
+        assert got["period_start"] == date(2025, 1, 1)
+        assert got["receive_time"].year == 2026
+        assert got["consolidated"] is False
+        assert got["audited"] is True
+
+    def test_consolidated_is_read_from_the_word(self) -> None:
+        frame, _ = parse_integrated(payload([row(consolidated="Consolidated")]))
+        assert frame.row(0, named=True)["consolidated"] is True
+
+    def test_the_xbrl_link_gains_its_extension(self) -> None:
+        """The archive's links end in `.xml` and these do not; the fetcher
+        checks the suffix before spending a request."""
+        frame, _ = parse_integrated(payload([row()]))
+        assert frame.row(0, named=True)["xbrl_url"].endswith(".xml")
+
+    def test_a_december_quarter_starts_in_october(self) -> None:
+        frame, _ = parse_integrated(payload([row(qe_Date="31-Dec-2025")]))
+        got = frame.row(0, named=True)
+        assert got["period_start"] == date(2025, 10, 1)
+        assert got["period_end"] == date(2025, 12, 31)
+
+    def test_the_total_is_reported_not_the_page_size(self) -> None:
+        """The caller walks pages until it has the total. A page mistaken for
+        the whole window is a feed that silently truncates."""
+        _frame, total = parse_integrated(payload([row()], total=44_641))
+        assert total == 44_641
+
+    def test_a_row_missing_its_dates_is_skipped_not_guessed(self) -> None:
+        frame, total = parse_integrated(payload([row(), row(symbol="X", qe_Date="")]))
+        assert frame.height == 1
+        # The total still reports what the endpoint claimed, so the shortfall
+        # is visible rather than absorbed.
+        assert total == 2
+
+    def test_a_non_json_body_is_refused(self) -> None:
+        with pytest.raises(ResultsFormatError, match="not JSON"):
+            parse_integrated(b"<html>rate limited</html>")
+
+    def test_a_body_without_a_data_array_is_refused(self) -> None:
+        """A layout change fails loudly. Returning nothing would read as a week
+        in which nobody filed."""
+        with pytest.raises(ResultsFormatError, match="no data array"):
+            parse_integrated(json.dumps({"page": 1, "size": 20}).encode())
+
+
+class TestResolvingIdentity:
+    def test_the_isin_comes_from_the_panel(self) -> None:
+        frame, _ = parse_integrated(payload([row()]))
+        resolved, missing = resolve_isins(frame, {"INTERARCH": "INE000A01011"})
+        assert missing == []
+        assert resolved.row(0, named=True)["isin"] == "INE000A01011"
+
+    def test_an_unresolvable_symbol_is_named_and_dropped(self) -> None:
+        """The store keys on ISIN (§1.1). Inventing one from the symbol would
+        attach a company's numbers to whichever listing holds that ticker."""
+        frame, _ = parse_integrated(payload([row(), row(symbol="SMEONLY")]))
+        resolved, missing = resolve_isins(frame, {"INTERARCH": "INE000A01011"})
+        assert resolved.height == 1
+        assert missing == ["SMEONLY"]
+
+    def test_the_schema_survives_resolution(self) -> None:
+        from data.feeds.nse_results import FILING_SCHEMA
+
+        frame, _ = parse_integrated(payload([row()]))
+        resolved, _missing = resolve_isins(frame, {"INTERARCH": "INE000A01011"})
+        assert list(resolved.columns) == list(FILING_SCHEMA)
+
+    def test_nothing_resolvable_yields_an_empty_frame_not_an_error(self) -> None:
+        frame, _ = parse_integrated(payload([row()]))
+        resolved, missing = resolve_isins(frame, {})
+        assert resolved.is_empty()
+        assert missing == ["INTERARCH"]
+
+    def test_an_empty_frame_passes_through(self) -> None:
+        empty = pl.DataFrame(schema={"symbol": pl.String()})
+        resolved, missing = resolve_isins(empty, {"A": "B"})
+        assert resolved.is_empty()
+        assert missing == []

@@ -1,0 +1,210 @@
+"""Ingest quarterly results filed under SEBI's integrated filing — §3.3, §6.
+
+    python -m apps.cli.ingest_integrated --days 7          # keep current
+    python -m apps.cli.ingest_integrated --start 01-03-2025 --xbrl-limit 0
+
+**This is where current results live.** The archive feed
+(`apps.cli.ingest_results`) reaches back to 2019 and stops at the quarter
+ending December 2024, because from March 2025 SEBI's integrated filing replaced
+the standalone financial-result submission. Both are kept: one has the history,
+the other has the present, and they write to the same store.
+
+**Two costs, in very different sizes.** The listing is cheap -- fifty filings a
+request. Each XBRL document is its own fetch, so a full backfill of the window
+is tens of thousands of round trips and takes hours. `--days` exists for the
+nightly case, where a week's window is a few pages and a few dozen documents.
+
+**A filing whose symbol the panel does not carry is reported, not guessed.**
+The store keys on ISIN (§1.1) and this feed carries only symbols, so identity
+comes from the panel. SME-board names the EQ bhavcopy does not hold cannot be
+resolved, and naming them is the difference between a known gap and a silent
+one.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import polars as pl
+
+from apps.cli.ingest_results import NSE_HEADERS, _document
+from core.clock import as_decision_time, utc_now
+from core.config import settings
+from data.feeds.nse_integrated import PAGE_SIZE, integrated_url, parse_integrated, resolve_isins
+from data.feeds.nse_results import FUNDAMENTAL_FACTS, ResultsFormatError, xbrl_is_plausible
+from data.store.bars import NoDataError
+from data.store.fundamentals import FundamentalStore
+from data.store.panel import PanelStore
+
+__all__ = ["run"]
+
+#: Visited before the API is asked anything.
+#:
+#: NSE hands out the cookies its JSON endpoints require only to a caller that
+#: has loaded the page those endpoints belong to. Without this the first
+#: request returns an error page with a 200 on it.
+WARMUP_URL = "https://www.nseindia.com/companies-listing/corporate-filings-financial-results"
+
+#: Pages to walk before giving up on a window.
+#:
+#: A guard against a `totalCount` that never agrees with what arrives, which
+#: would otherwise loop until the process was killed.
+MAX_PAGES = 400
+
+
+def panel_symbols(lake: Path) -> dict[str, str]:
+    """Symbol to ISIN, from the most recent panel.
+
+    Raises:
+        NoDataError: if no panel has been ingested. Resolving filings without
+            one would drop every row, which is a worse answer than saying why.
+    """
+    panel = PanelStore(lake, venue="NSE").view(as_of=as_decision_time(utc_now()))
+    pairs = panel.select("instrument_id", "symbol").unique()
+    isins = pairs["instrument_id"].str.split(":").list.last().to_list()
+    return dict(zip(pairs["symbol"].to_list(), isins, strict=True))
+
+
+def fetch_window(client: httpx.Client, lo: str, hi: str, pause: float) -> tuple[pl.DataFrame, int]:
+    """Every integrated filing disseminated in one window.
+
+    Returns:
+        The filings and the total the endpoint claimed. A shortfall between the
+        two is the caller's to report: a feed that truncates silently looks
+        exactly like a quarter in which few companies reported.
+    """
+    pages: list[pl.DataFrame] = []
+    total = 0
+    for page in range(1, MAX_PAGES + 1):
+        response = client.get(integrated_url(lo, hi, page, PAGE_SIZE))
+        if response.status_code != httpx.codes.OK:
+            raise ResultsFormatError(f"HTTP {response.status_code} on page {page}")
+        frame, claimed = parse_integrated(response.content)
+        total = claimed or total
+        if frame.is_empty():
+            break
+        pages.append(frame)
+        if sum(p.height for p in pages) >= total:
+            break
+        time.sleep(pause)
+    return (pl.concat(pages) if pages else pl.DataFrame()), total
+
+
+def attach_numbers(
+    client: httpx.Client, filings: pl.DataFrame, limit: int, pause: float
+) -> tuple[pl.DataFrame, int, int]:
+    """Fetch each filing's XBRL and attach its facts.
+
+    Returns:
+        The filings with fact columns, how many carried numbers, and how many
+        were refused as implausible.
+
+    One document per filing, so this is the slow half. A refusal is counted
+    rather than raised: a single unreadable document should cost one filing's
+    numbers, not the run.
+    """
+    columns = list(FUNDAMENTAL_FACTS.values())
+    rows = filings.to_dicts()
+    wanted = rows if limit == 0 else rows[:limit]
+    got = refused = 0
+
+    for row in rows:
+        for column in columns:
+            row.setdefault(column, None)
+    for row in wanted:
+        url = str(row.get("xbrl_url") or "")
+        if not url.endswith(".xml"):
+            continue
+        try:
+            facts = _document(client.get(url))
+        except (ResultsFormatError, httpx.HTTPError):
+            continue
+        finally:
+            time.sleep(pause)
+        refusal = xbrl_is_plausible(facts)
+        if refusal:
+            refused += 1
+            continue
+        for tag, column in FUNDAMENTAL_FACTS.items():
+            _ = tag
+            value = facts.values.get(column)
+            row[column] = float(value) if value is not None else None
+        got += 1
+
+    schema = {**{c: pl.Float64() for c in columns}}
+    return pl.DataFrame(rows, schema_overrides=schema), got, refused
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Ingest NSE integrated-filing results")
+    parser.add_argument("--lake", default=None)
+    parser.add_argument("--days", type=int, default=7, help="Window back from today")
+    parser.add_argument("--start", default=None, help="Window start, DD-MM-YYYY. Overrides --days.")
+    parser.add_argument("--end", default=None, help="Window end, DD-MM-YYYY. Defaults to today.")
+    parser.add_argument("--pause", type=float, default=0.8)
+    parser.add_argument(
+        "--xbrl-limit",
+        type=int,
+        default=0,
+        help="Documents to fetch. 0 fetches every one -- hours, for a backfill.",
+    )
+    parser.add_argument("--no-xbrl", action="store_true", help="Filing dates only, no numbers")
+    return parser.parse_args(argv)
+
+
+def run(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    lake = Path(args.lake) if args.lake else settings.lake
+
+    today = utc_now().date()
+    hi = args.end or today.strftime("%d-%m-%Y")
+    lo = args.start or (today - timedelta(days=args.days)).strftime("%d-%m-%Y")
+
+    try:
+        symbols = panel_symbols(lake)
+    except NoDataError as exc:
+        print(f"{exc}\nRun: python -m apps.cli.ingest_nse --start 2019-01-01")
+        return 1
+
+    with httpx.Client(headers=NSE_HEADERS, timeout=60, follow_redirects=True) as client:
+        client.get(WARMUP_URL)
+        try:
+            filings, claimed = fetch_window(client, lo, hi, args.pause)
+        except ResultsFormatError as exc:
+            print(f"integrated filings unavailable: {exc}")
+            return 1
+
+        if filings.is_empty():
+            print(f"{lo}..{hi}: no filings")
+            return 0
+
+        resolved, unresolved = resolve_isins(filings, symbols)
+        print(f"{lo}..{hi}: {filings.height:,} filings of {claimed:,} claimed")
+        if unresolved:
+            # Named, never silent. These are real filings this system cannot
+            # key, and the count is what says whether that matters.
+            print(f"  unresolved symbols ({len(unresolved)}): {', '.join(unresolved[:12])}")
+        if resolved.is_empty():
+            print("  nothing resolvable against the panel")
+            return 1
+
+        if args.no_xbrl:
+            written = FundamentalStore(lake).write(resolved)
+            print(f"  {written:,} rows written, dates only")
+            return 0
+
+        priced, got, refused = attach_numbers(client, resolved, args.xbrl_limit, args.pause)
+
+    written = FundamentalStore(lake).write(priced)
+    print(f"  {written:,} rows written, {got:,} with numbers, {refused:,} refused")
+    print("Read them point-in-time: FundamentalStore(lake).view(as_of)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())

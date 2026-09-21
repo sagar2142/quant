@@ -203,9 +203,23 @@ def _run_cadenced(lake: Path, args: argparse.Namespace) -> None:
 
         ingest_sectors.run(lake_args)
 
-    # Quarterly results: companies report in clusters over the six weeks after
-    # a quarter ends and nothing at all between, so most evenings this asks to
-    # be told the same thing again — but during a season it changes daily.
+    # Current results, every run, from the integrated-filing feed.
+    #
+    # Unconditional and cheap: a week's window is a couple of pages and the
+    # documents in it. Deliberately not behind the staleness check below, which
+    # asks how old the newest filing *held* is — while the archive feed was the
+    # only source, that number stayed eighteen months old however often this
+    # ran. A freshness test that fetching cannot satisfy is not a cadence.
+    if args.integrated:
+        print("\n[integrated] results filed in the last week")
+        from apps.cli import ingest_integrated  # noqa: PLC0415 - only on the cadence
+
+        ingest_integrated.run([*lake_args, "--days", str(args.integrated_days)])
+
+    # The archive: quarterly results up to the December 2024 quarter, which is
+    # where that feed stops. Companies reported in clusters over the six weeks
+    # after a quarter ended — historical now, and refetched only when something
+    # is missing.
     if args.results_after_days and _results_are_stale(lake, args.results_after_days):
         print(f"\n[results] filings older than {args.results_after_days} days")
         from apps.cli import ingest_results  # noqa: PLC0415 - only on the cadence
@@ -271,6 +285,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "Fetch the announced board-meeting calendar. NSE keeps no archive, "
             "so a skipped evening is unrecoverable."
         ),
+    )
+    parser.add_argument(
+        "--no-integrated",
+        dest="integrated",
+        action="store_false",
+        help="Skip the integrated-filing feed, where current results live",
+    )
+    parser.add_argument(
+        "--integrated-days",
+        type=int,
+        default=7,
+        help="Window the integrated feed asks for, in days back from today",
     )
     parser.add_argument(
         "--results-after-days",
