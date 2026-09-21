@@ -232,10 +232,10 @@ class TestRebuildingTheStrategyFromTheLog:
         }
 
     def test_the_spec_is_read_back_verbatim(self, tmp_path) -> None:
-        from apps.cli.drift import recorded_spec, strategy_from
+        from apps.cli.drift import current_experiment, strategy_from
 
         store = self._log(tmp_path, [self._row("2026-08-03", "1000000.00")])
-        rebuilt = strategy_from(recorded_spec(store))
+        rebuilt = strategy_from(current_experiment(store)[0])
         assert rebuilt.lookback_bars == 60
         assert rebuilt.skip_bars == 5
         # The two that size the book. A rebuild taking the class defaults here
@@ -244,21 +244,60 @@ class TestRebuildingTheStrategyFromTheLog:
         assert rebuilt.gross == Decimal("0.9")
         assert rebuilt.spec.max_position == Decimal("0.10")
 
-    def test_a_spec_that_changed_mid_run_is_refused(self, tmp_path) -> None:
-        from apps.cli.drift import SpecMismatchError, recorded_spec
+    def test_a_spec_change_measures_the_newest_run(self, tmp_path) -> None:
+        """Refusing the whole log would have switched this metric off for good.
+
+        The cycles on disk predate `gross` and `max_position` being recorded,
+        so the first cycle after that fix puts a second spec in the log. If a
+        second spec meant "unmeasurable", the commit that made drift correct
+        would have made it permanently unavailable.
+        """
+        from apps.cli.drift import current_experiment
 
         store = self._log(
             tmp_path,
             [
                 self._row("2026-08-03", "1000000.00", lookback_bars=60),
                 self._row("2026-08-04", "1001000.00", lookback_bars=120),
+                self._row("2026-08-05", "1002000.00", lookback_bars=120),
             ],
         )
-        with pytest.raises(SpecMismatchError, match="two experiments"):
-            recorded_spec(store)
+        spec, sessions, excluded = current_experiment(store)
+        assert spec["lookback_bars"] == 120
+        assert sessions == {date(2026, 8, 4), date(2026, 8, 5)}
+        assert excluded == 1
+
+    def test_one_unbroken_run_excludes_nothing(self, tmp_path) -> None:
+        from apps.cli.drift import current_experiment
+
+        store = self._log(
+            tmp_path,
+            [self._row("2026-08-03", "1000000.00"), self._row("2026-08-04", "1001000.00")],
+        )
+        _spec, sessions, excluded = current_experiment(store)
+        assert len(sessions) == 2
+        assert excluded == 0
+
+    def test_only_the_trailing_run_counts_even_if_the_spec_returns(self, tmp_path) -> None:
+        """A spec that comes back after a change does not rejoin the earlier
+        cycles to it: the sessions in between were a different book."""
+        from apps.cli.drift import current_experiment
+
+        store = self._log(
+            tmp_path,
+            [
+                self._row("2026-08-03", "1000000.00", lookback_bars=60),
+                self._row("2026-08-04", "1001000.00", lookback_bars=120),
+                self._row("2026-08-05", "1002000.00", lookback_bars=60),
+            ],
+        )
+        _spec, sessions, excluded = current_experiment(store)
+        assert sessions == {date(2026, 8, 5)}
+        assert excluded == 2
 
     def test_a_log_with_no_spec_is_refused(self, tmp_path) -> None:
-        from apps.cli.drift import SpecMismatchError, recorded_spec
+        from apps.cli.drift import SpecMismatchError
+        from apps.cli.drift import current_experiment as recorded_spec
 
         store = self._log(
             tmp_path,
@@ -274,23 +313,23 @@ class TestRebuildingTheStrategyFromTheLog:
         rejecting nearly every order against a model that never had the
         problem, and report the difference as drift.
         """
-        from apps.cli.drift import SpecMismatchError, recorded_spec, strategy_from
+        from apps.cli.drift import SpecMismatchError, current_experiment, strategy_from
 
         row = self._row("2026-08-03", "1000000.00")
         del row["parameters"]["gross"]
         del row["parameters"]["max_position"]
         store = self._log(tmp_path, [row])
         with pytest.raises(SpecMismatchError, match="gross"):
-            strategy_from(recorded_spec(store))
+            strategy_from(current_experiment(store)[0])
 
     def test_an_unknown_strategy_is_refused(self, tmp_path) -> None:
-        from apps.cli.drift import SpecMismatchError, recorded_spec, strategy_from
+        from apps.cli.drift import SpecMismatchError, current_experiment, strategy_from
 
         row = self._row("2026-08-03", "1000000.00")
         row["strategy"] = "something_else"
         store = self._log(tmp_path, [row])
         with pytest.raises(SpecMismatchError, match="no rebuild is defined"):
-            strategy_from(recorded_spec(store))
+            strategy_from(current_experiment(store)[0])
 
 
 class TestTheCurveReadFromTheLog:

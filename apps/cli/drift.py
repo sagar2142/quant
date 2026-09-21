@@ -13,10 +13,13 @@ drift number computed against whatever the flags happen to be this morning is
 not a small error — it is a comparison between two different strategies,
 reported as a property of one.
 
-**A spec that changed mid-run is refused, not averaged.** The curve either side
-of a parameter change is two experiments. Splicing them produces a tracking
-error that describes the change rather than the model, and it would be read as
-the model.
+**A spec that changed mid-run splits the log, and the newest half is measured.**
+The curve either side of a parameter change is two experiments, and splicing
+them produces a tracking error that describes the change rather than the model.
+Refusing the whole log for it was worse: the cycles on disk predate `gross` and
+`max_position` being recorded, so the first cycle written afterwards would have
+put a second spec in the log and switched this metric off permanently. The
+trailing run is compared and the earlier cycles are reported as excluded.
 
 **The comparison opens where the paper book opened.** The model runs over the
 whole panel, because it needs the lookback, but only sessions the paper book
@@ -38,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -99,33 +103,58 @@ def paper_curve(store: PaperStateStore) -> dict[date, float]:
     return curve
 
 
-def recorded_spec(store: PaperStateStore) -> dict[str, object]:
-    """The strategy every cycle was run under.
+def _spec_key(row: dict[str, object]) -> str:
+    """The strategy and every parameter it was run with, as one comparable key."""
+    parameters = row.get("parameters")
+    fields = dict(parameters) if isinstance(parameters, dict) else {}
+    return json.dumps({"strategy": row["strategy"], **fields}, sort_keys=True, default=str)
+
+
+def current_experiment(store: PaperStateStore) -> tuple[dict[str, object], set[date], int]:
+    """The newest run of cycles sharing one spec, and how many came before it.
+
+    **A parameter change splits one log into two experiments**, and a tracking
+    error measured across the join describes the change rather than the model.
+    That much was always right. Refusing the whole log because of it was not:
+    the cycles on disk predate `gross` and `max_position` being recorded, so
+    the first cycle written after that fix would have put a second spec in the
+    log and made drift unmeasurable *permanently* -- the metric M9 turns on,
+    switched off by the commit that made it correct.
+
+    So the trailing run is measured and the earlier ones are dropped with a
+    count, which is the honest reading: this is the experiment currently
+    running, and that many sessions belong to a different one.
+
+    Returns:
+        The spec, the sessions it covers, and the number of earlier cycles
+        excluded because they were run under something else.
 
     Raises:
-        SpecMismatchError: if the cycles disagree, or carry no spec at all.
+        SpecMismatchError: when no cycle carries a spec at all.
     """
-    seen = set()
-    for row in store.equity_history():
-        if not row.get("strategy"):
-            continue
-        parameters = row.get("parameters")
-        fields = dict(parameters) if isinstance(parameters, dict) else {}
-        seen.add(json.dumps({"strategy": row["strategy"], **fields}, sort_keys=True, default=str))
-
-    if not seen:
+    rows = [row for row in store.equity_history() if row.get("strategy")]
+    if not rows:
         raise SpecMismatchError(
             "the cycle log carries no strategy spec, so there is nothing to "
             "rebuild — the parameters would have to be guessed, and a drift "
             "number against guessed parameters describes a different strategy"
         )
-    if len(seen) > 1:
-        raise SpecMismatchError(
-            f"the log holds {len(seen)} different strategy specs; the curve "
-            "either side of a parameter change is two experiments, and a "
-            "tracking error across the join describes the change, not the model"
-        )
-    return dict(json.loads(seen.pop()))
+
+    # Backwards from the newest cycle, stopping at the first row run under
+    # anything else. That row and everything before it is the previous
+    # experiment, whatever its own history looks like.
+    newest = _spec_key(rows[-1])
+    sessions: set[date] = set()
+    matched = 0
+    for row in reversed(rows):
+        if _spec_key(row) != newest:
+            break
+        matched += 1
+        try:
+            sessions.add(date.fromisoformat(str(row.get("session") or "")))
+        except ValueError:
+            continue
+    return dict(json.loads(newest)), sessions, len(rows) - matched
 
 
 def strategy_from(spec: dict[str, object]) -> CrossSectionalMomentum:
@@ -216,9 +245,19 @@ def measure_drift(
         return DriftReport(sessions=0, reason="no paper cycles have been recorded")
 
     try:
-        spec = recorded_spec(store)
+        spec, covered, excluded = current_experiment(store)
     except SpecMismatchError as exc:
         return DriftReport(sessions=len(paper), reason=str(exc))
+
+    # Only the sessions run under the spec being rebuilt. Cycles from before
+    # the last parameter change are a different experiment, and a curve
+    # spanning the join measures the change.
+    paper = {session: equity for session, equity in paper.items() if session in covered}
+    if not paper:
+        return DriftReport(
+            sessions=0,
+            reason=f"no cycle carries a session date under the current spec ({excluded} earlier)",
+        )
 
     panel = PanelStore(lake if lake is not None else settings.lake, venue="NSE")
     try:
@@ -244,7 +283,18 @@ def measure_drift(
         )
 
     first = min(paper)
-    return compare_curves(paper, {d: v for d, v in model.items() if d >= first})
+    report = compare_curves(paper, {d: v for d, v in model.items() if d >= first})
+    if excluded and not report.measurable:
+        # Say which experiment is short, not just that something is. "6 of 10"
+        # reads very differently when six earlier cycles were set aside.
+        return replace(
+            report,
+            reason=(
+                f"{report.reason}; {excluded} earlier cycle(s) ran under a "
+                "different spec and are not part of this experiment"
+            ),
+        )
+    return report
 
 
 def format_report(report: DriftReport) -> str:
