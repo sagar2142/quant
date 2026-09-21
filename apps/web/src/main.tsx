@@ -14,6 +14,21 @@ import { App, type ConsoleState } from "./App";
 const POLL_INTERVAL_MS = 1000;
 
 /**
+ * How often the session-scoped reads are refreshed.
+ *
+ * **Only two of these seven endpoints change second to second.** Vitals and
+ * health are live signals -- P&L, feed staleness, the kill switch. The book,
+ * the equity curve, the blotter, the limits and the reconciliation all change
+ * when a cycle runs, which is once a session. Fetching them at 1Hz asked the
+ * machine for the same answer eighty-six thousand times a day.
+ *
+ * Fifteen seconds rather than a session, because a cycle can be launched from
+ * the console's own System screen, and a book that waits until tomorrow to
+ * show the trade you just made is worse than one that is briefly behind.
+ */
+const SLOW_INTERVAL_MS = 15_000;
+
+/**
  * A JSON number, or null when the API could not measure it.
  *
  * `Number(null)` is `0`, so mapping these fields with `Number` silently turned
@@ -57,6 +72,9 @@ function Console() {
 
   useEffect(() => {
     let cancelled = false;
+    // Negative infinity so the first tick fetches everything; the console must
+    // open with a book on screen, not fifteen seconds of blanks.
+    let lastSlow = Number.NEGATIVE_INFINITY;
 
     async function poll() {
       const started = performance.now();
@@ -64,82 +82,106 @@ function Console() {
         // Vitals, the book and the limits together: three cheap reads, and a
         // console showing a stale position next to a fresh P&L is worse than
         // one that refreshes them as a set.
-        const [vitalsRes, bookRes, limitsRes, equityRes, fillsRes, reconRes, healthRes] =
-          await Promise.all([
-            fetch("/api/vitals"),
-            fetch("/api/book"),
-            fetch("/api/risk/limits"),
-            fetch("/api/equity"),
-            fetch("/api/fills"),
-            fetch("/api/reconciliation"),
-            fetch("/api/health"),
-          ]);
+        // The live pair every tick; the session-scoped five only when they can
+        // have moved. `slow` is null on the ticks in between, and every reader
+        // below falls back to what it already had rather than blanking.
+        const slowDue = performance.now() - lastSlow >= SLOW_INTERVAL_MS;
+        const [vitalsRes, healthRes] = await Promise.all([
+          fetch("/api/vitals"),
+          fetch("/api/health"),
+        ]);
+        const slow = slowDue
+          ? await Promise.all([
+              fetch("/api/book"),
+              fetch("/api/risk/limits"),
+              fetch("/api/equity"),
+              fetch("/api/fills"),
+              fetch("/api/reconciliation"),
+            ])
+          : null;
+        if (slowDue) lastSlow = performance.now();
+        const [bookRes, limitsRes, equityRes, fillsRes, reconRes] = slow ?? [];
         if (!vitalsRes.ok) throw new Error(`HTTP ${vitalsRes.status}`);
         const vitals = await vitalsRes.json();
-        const book = bookRes.ok ? await bookRes.json() : null;
-        const limits = limitsRes.ok ? await limitsRes.json() : [];
-        const equityLog = equityRes.ok ? await equityRes.json() : [];
-        const fillLog = fillsRes.ok ? await fillsRes.json() : [];
-        const recon = reconRes.ok ? await reconRes.json() : null;
         const health = healthRes.ok ? await healthRes.json() : null;
+        const book = bookRes?.ok ? await bookRes.json() : null;
+        const limits = limitsRes?.ok ? await limitsRes.json() : [];
+        const equityLog = equityRes?.ok ? await equityRes.json() : [];
+        const fillLog = fillsRes?.ok ? await fillsRes.json() : [];
+        const recon = reconRes?.ok ? await reconRes.json() : null;
         if (cancelled) return;
         setState((previous) => ({
           ...previous,
-          // Oldest first, as written. Rows that fail to parse are dropped
-          // rather than plotted as zero — a gap in the curve is honest, a
-          // spike to the axis is not.
-          equity: (equityLog as Record<string, string>[])
-            .map((row) => Number(row.equity))
-            .filter((value) => Number.isFinite(value)),
+          // On a tick that skipped the session-scoped reads, keep what is
+          // already on screen. Rebuilding these from an absent response would
+          // empty the book and the blotter fourteen times out of fifteen --
+          // which reads as "you hold nothing", the one thing a position
+          // screen must never say by accident.
+          ...(slow === null
+            ? {}
+            : {
+                // Oldest first, as written. Rows that fail to parse are dropped
+                // rather than plotted as zero — a gap in the curve is honest, a
+                // spike to the axis is not.
+                equity: (equityLog as Record<string, string>[])
+                  .map((row) => Number(row.equity))
+                  .filter((value) => Number.isFinite(value)),
+                // Most recent first: a blotter is read from the top.
+                trades: (fillLog as Record<string, string>[])
+                  .map((f) => ({
+                    eventTime: String(f.at),
+                    symbol: String(f.symbol),
+                    side:
+                      f.side === "SELL" ? ("SELL" as const) : ("BUY" as const),
+                    quantity: Number(f.quantity),
+                    price: Number(f.price),
+                    costs: Number(f.costs),
+                    state: "FILLED",
+                  }))
+                  .reverse(),
+                // Absent means the endpoint is unreachable, which is not the same as
+                // a clean reconciliation — so `checked` stays false.
+                breaks: ((recon?.breaks ?? []) as Record<string, string>[]).map(
+                  (b) => ({
+                    instrumentId: String(b.instrument_id),
+                    kind: String(b.kind),
+                    internal: Number(b.internal),
+                    broker: Number(b.broker),
+                  }),
+                ),
+                reconciliation: {
+                  checked: Boolean(recon?.checked),
+                  halted: Boolean(recon?.halted),
+                  haltReason: String(recon?.halt_reason ?? ""),
+                  cycles: Number(recon?.cycles ?? 0),
+                },
+                positions: (book?.positions ?? []).map(
+                  (p: Record<string, number | string>) => ({
+                    instrumentId: String(p.instrument_id),
+                    symbol: String(p.symbol),
+                    quantity: Number(p.quantity),
+                    averagePrice: Number(p.average_price),
+                    lastPrice: Number(p.last_price),
+                    unrealisedPnl: Number(p.unrealised_pnl),
+                    weightPct: Number(p.weight_pct),
+                    cluster: String(p.cluster ?? ""),
+                  }),
+                ),
+                // Read from the API, never invented. These two fields were once
+                // hardcoded to `0` and `true`, so the Risk screen reported every
+                // limit as passing with nothing used no matter what the book held.
+                risk: (limits as Record<string, unknown>[]).map((l) => ({
+                  name: String(l.name),
+                  observed: l.observed === null ? null : Number(l.observed),
+                  threshold: Number(l.threshold),
+                  passed: l.passed === null ? null : Boolean(l.passed),
+                })),
+              }),
           // The badge said DEV unconditionally. It exists to tell the
           // operator which environment they are acting in, so asserting one
           // is the single worst thing it could do. Unknown stays as it was.
+          // Outside the patch: health is read on every tick.
           environment: health?.environment ?? previous.environment,
-          // Most recent first: a blotter is read from the top.
-          trades: (fillLog as Record<string, string>[])
-            .map((f) => ({
-              eventTime: String(f.at),
-              symbol: String(f.symbol),
-              side: f.side === "SELL" ? ("SELL" as const) : ("BUY" as const),
-              quantity: Number(f.quantity),
-              price: Number(f.price),
-              costs: Number(f.costs),
-              state: "FILLED",
-            }))
-            .reverse(),
-          // Absent means the endpoint is unreachable, which is not the same as
-          // a clean reconciliation — so `checked` stays false.
-          breaks: ((recon?.breaks ?? []) as Record<string, string>[]).map((b) => ({
-            instrumentId: String(b.instrument_id),
-            kind: String(b.kind),
-            internal: Number(b.internal),
-            broker: Number(b.broker),
-          })),
-          reconciliation: {
-            checked: Boolean(recon?.checked),
-            halted: Boolean(recon?.halted),
-            haltReason: String(recon?.halt_reason ?? ""),
-            cycles: Number(recon?.cycles ?? 0),
-          },
-          positions: (book?.positions ?? []).map((p: Record<string, number | string>) => ({
-            instrumentId: String(p.instrument_id),
-            symbol: String(p.symbol),
-            quantity: Number(p.quantity),
-            averagePrice: Number(p.average_price),
-            lastPrice: Number(p.last_price),
-            unrealisedPnl: Number(p.unrealised_pnl),
-            weightPct: Number(p.weight_pct),
-            cluster: String(p.cluster ?? ""),
-          })),
-          // Read from the API, never invented. These two fields were once
-          // hardcoded to `0` and `true`, so the Risk screen reported every
-          // limit as passing with nothing used no matter what the book held.
-          risk: (limits as Record<string, unknown>[]).map((l) => ({
-            name: String(l.name),
-            observed: l.observed === null ? null : Number(l.observed),
-            threshold: Number(l.threshold),
-            passed: l.passed === null ? null : Boolean(l.passed),
-          })),
           latencyMs: performance.now() - started,
           // `Number(null)` is 0, so every one of these goes through `nullable`
           // instead. Coercing here is what made an unmeasured book look flat.
