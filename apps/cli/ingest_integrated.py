@@ -61,6 +61,38 @@ WARMUP_URL = "https://www.nseindia.com/companies-listing/corporate-filings-finan
 MAX_PAGES = 2_000
 
 
+#: Attempts per request before a page is given up on.
+#:
+#: A backfill of this window is tens of thousands of requests over hours, and
+#: it died on one `getaddrinfo failed` -- a DNS blip partway through, which
+#: took the whole run with it. Anything that long meets a transient failure
+#: eventually; treating the first one as fatal is what makes it expensive.
+ATTEMPTS = 4
+
+
+def _get(client: httpx.Client, url: str, pause: float) -> httpx.Response:
+    """One request, retried through transient transport failures.
+
+    Raises:
+        ResultsFormatError: when every attempt failed. The window is then
+            incomplete, and a partial page walk written as if whole is exactly
+            the failure this feed already had once.
+
+    Backs off between attempts rather than hammering: a name that will not
+    resolve now often resolves a few seconds later, and a server that just
+    refused a connection is not helped by an immediate retry.
+    """
+    last: Exception | None = None
+    for attempt in range(1, ATTEMPTS + 1):
+        try:
+            return client.get(url)
+        except httpx.TransportError as exc:
+            last = exc
+            if attempt < ATTEMPTS:
+                time.sleep(max(pause, 1.0) * attempt)
+    raise ResultsFormatError(f"{ATTEMPTS} attempts failed for {url}: {last}")
+
+
 def panel_symbols(lake: Path) -> dict[str, str]:
     """Symbol to ISIN, from the most recent panel.
 
@@ -89,7 +121,7 @@ def fetch_window(
     pages: list[pl.DataFrame] = []
     total = 0
     for page in range(1, MAX_PAGES + 1):
-        response = client.get(integrated_url(lo, hi, page, PAGE_SIZE))
+        response = _get(client, integrated_url(lo, hi, page, PAGE_SIZE), pause)
         if response.status_code != httpx.codes.OK:
             raise ResultsFormatError(f"HTTP {response.status_code} on page {page}")
         frame, claimed = parse_integrated(response.content)
@@ -142,7 +174,7 @@ def attach_numbers(
         if not url.endswith(".xml"):
             continue
         try:
-            facts = _document(client.get(url))
+            facts = _document(_get(client, url, pause))
         except (ResultsFormatError, httpx.HTTPError):
             continue
         finally:

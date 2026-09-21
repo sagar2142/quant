@@ -209,3 +209,50 @@ class TestWalkingTheWindow:
             frame, _claimed, capped = module.fetch_window(client, "01-03-2025", "21-09-2026", 0.0)
         assert capped is True
         assert frame.height == PAGE_SIZE * 3
+
+
+class TestTransientFailures:
+    """A multi-hour backfill must survive one bad lookup.
+
+    The first full run died on `getaddrinfo failed` partway through and took
+    hours of fetching with it. Anything that long meets a transient failure
+    eventually; treating the first one as fatal is what makes it expensive.
+    """
+
+    def test_a_blip_is_retried_not_fatal(self) -> None:
+        import httpx
+
+        from apps.cli.ingest_integrated import _get
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise httpx.ConnectError("[Errno 11001] getaddrinfo failed")
+            return httpx.Response(200, json={"data": [], "totalCount": 0})
+
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            response = _get(client, "https://example.test/x", 0.0)
+        assert response.status_code == 200
+        assert calls["n"] == 3
+
+    def test_a_sustained_outage_is_refused_not_written(self) -> None:
+        """Raised, not returned empty. A partial window written as if whole is
+        the failure this feed has already had once."""
+        import httpx
+
+        from apps.cli.ingest_integrated import ATTEMPTS, _get
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            calls["n"] += 1
+            raise httpx.ConnectError("down")
+
+        with (
+            httpx.Client(transport=httpx.MockTransport(handler)) as client,
+            pytest.raises(ResultsFormatError, match="attempts failed"),
+        ):
+            _get(client, "https://example.test/x", 0.0)
+        assert calls["n"] == ATTEMPTS
