@@ -53,8 +53,12 @@ WARMUP_URL = "https://www.nseindia.com/companies-listing/corporate-filings-finan
 #: Pages to walk before giving up on a window.
 #:
 #: A guard against a `totalCount` that never agrees with what arrives, which
-#: would otherwise loop until the process was killed.
-MAX_PAGES = 400
+#: would otherwise loop until the process was killed. Set well above any real
+#: window -- at fifty rows a page this is a hundred thousand filings, where the
+#: whole 2025-2026 gap is forty-five thousand. A cap that a genuine backfill
+#: can reach is not a guard, it is a silent truncation: the first value here
+#: was four hundred, which would have stopped this one at 20,000 of 44,641.
+MAX_PAGES = 2_000
 
 
 def panel_symbols(lake: Path) -> dict[str, str]:
@@ -185,6 +189,14 @@ def run(argv: list[str] | None = None) -> int:
 
         resolved, unresolved = resolve_isins(filings, symbols)
         print(f"{lo}..{hi}: {filings.height:,} filings of {claimed:,} claimed")
+        if filings.height < claimed:
+            # Named, because the two numbers side by side are easy to read past
+            # and a short fetch is indistinguishable from a quiet quarter once
+            # the rows are in the store.
+            print(
+                f"  SHORT by {claimed - filings.height:,}: the walk ended before the "
+                f"window did. Re-run, or raise MAX_PAGES ({MAX_PAGES:,})."
+            )
         if unresolved:
             # Named, never silent. These are real filings this system cannot
             # key, and the count is what says whether that matters.
