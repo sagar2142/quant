@@ -74,13 +74,17 @@ def panel_symbols(lake: Path) -> dict[str, str]:
     return dict(zip(pairs["symbol"].to_list(), isins, strict=True))
 
 
-def fetch_window(client: httpx.Client, lo: str, hi: str, pause: float) -> tuple[pl.DataFrame, int]:
+def fetch_window(
+    client: httpx.Client, lo: str, hi: str, pause: float
+) -> tuple[pl.DataFrame, int, bool]:
     """Every integrated filing disseminated in one window.
 
     Returns:
-        The filings and the total the endpoint claimed. A shortfall between the
-        two is the caller's to report: a feed that truncates silently looks
-        exactly like a quarter in which few companies reported.
+        The filings, what the first page claimed the window holds, and whether
+        the page cap was reached. The claim is a hint and nothing more -- this
+        endpoint answers it inconsistently -- so the cap is what a caller
+        should warn on. A feed that truncates silently looks exactly like a
+        quarter in which few companies reported.
     """
     pages: list[pl.DataFrame] = []
     total = 0
@@ -89,14 +93,27 @@ def fetch_window(client: httpx.Client, lo: str, hi: str, pause: float) -> tuple[
         if response.status_code != httpx.codes.OK:
             raise ResultsFormatError(f"HTTP {response.status_code} on page {page}")
         frame, claimed = parse_integrated(response.content)
-        total = claimed or total
+        # The first page's claim only, and even that is a hint.
+        #
+        # `totalCount` is not stable across requests on this endpoint: the same
+        # window answered 44,641 on one call and 15 on another. Letting a later
+        # page overwrite the figure ended a backfill after ten pages, having
+        # written five hundred filings and reported "500 of 15 claimed" without
+        # anything reading as wrong.
+        if page == 1:
+            total = claimed
         if frame.is_empty():
             break
         pages.append(frame)
-        if sum(p.height for p in pages) >= total:
+        # A short page is the end of the window. That is what the server
+        # actually demonstrates, where the count is only what it asserts.
+        if frame.height < PAGE_SIZE:
             break
         time.sleep(pause)
-    return (pl.concat(pages) if pages else pl.DataFrame()), total
+    else:
+        # The loop ran to the cap without a short page: there is more behind it.
+        return (pl.concat(pages) if pages else pl.DataFrame()), total, True
+    return (pl.concat(pages) if pages else pl.DataFrame()), total, False
 
 
 def attach_numbers(
@@ -178,7 +195,7 @@ def run(argv: list[str] | None = None) -> int:
     with httpx.Client(headers=NSE_HEADERS, timeout=60, follow_redirects=True) as client:
         client.get(WARMUP_URL)
         try:
-            filings, claimed = fetch_window(client, lo, hi, args.pause)
+            filings, claimed, capped = fetch_window(client, lo, hi, args.pause)
         except ResultsFormatError as exc:
             print(f"integrated filings unavailable: {exc}")
             return 1
@@ -188,14 +205,13 @@ def run(argv: list[str] | None = None) -> int:
             return 0
 
         resolved, unresolved = resolve_isins(filings, symbols)
-        print(f"{lo}..{hi}: {filings.height:,} filings of {claimed:,} claimed")
-        if filings.height < claimed:
-            # Named, because the two numbers side by side are easy to read past
-            # and a short fetch is indistinguishable from a quiet quarter once
-            # the rows are in the store.
+        print(f"{lo}..{hi}: {filings.height:,} filings (endpoint claimed {claimed:,})")
+        if capped:
+            # The one truncation this can actually detect. The claim is not
+            # usable for it: the same window has answered 44,641 and 15.
             print(
-                f"  SHORT by {claimed - filings.height:,}: the walk ended before the "
-                f"window did. Re-run, or raise MAX_PAGES ({MAX_PAGES:,})."
+                f"  TRUNCATED at the {MAX_PAGES:,}-page cap. There is more behind it; "
+                "narrow the window or raise MAX_PAGES."
             )
         if unresolved:
             # Named, never silent. These are real filings this system cannot

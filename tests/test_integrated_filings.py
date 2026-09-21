@@ -144,3 +144,68 @@ class TestResolvingIdentity:
         resolved, missing = resolve_isins(empty, {"A": "B"})
         assert resolved.is_empty()
         assert missing == []
+
+
+class TestWalkingTheWindow:
+    """`totalCount` is not a termination signal on this endpoint.
+
+    The same window answered 44,641 on one call and 15 on another. A walk that
+    stopped when its running count reached the claim ended a backfill after ten
+    pages, having written five hundred filings and printed "500 of 15 claimed"
+    with nothing reading as wrong.
+    """
+
+    @staticmethod
+    def _client(pages: list[list[dict[str, object]]], totals: list[int]):
+        import httpx
+
+        calls = {"n": 0}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            index = calls["n"]
+            calls["n"] += 1
+            rows = pages[index] if index < len(pages) else []
+            total = totals[index] if index < len(totals) else 0
+            return httpx.Response(200, json={"data": rows, "totalCount": total})
+
+        return httpx.Client(transport=httpx.MockTransport(handler)), calls
+
+    def test_a_later_page_cannot_shrink_the_walk(self) -> None:
+        from apps.cli.ingest_integrated import fetch_window
+        from data.feeds.nse_integrated import PAGE_SIZE
+
+        full = [row(symbol=f"S{i:03d}") for i in range(PAGE_SIZE)]
+        # Second page claims fifteen; the walk must not believe it and stop.
+        client, _calls = self._client([full, full, [row(symbol="LAST")]], [44_641, 15, 15])
+        with client:
+            frame, claimed, capped = fetch_window(client, "01-03-2025", "21-09-2026", 0.0)
+        assert frame.height == PAGE_SIZE * 2 + 1
+        assert claimed == 44_641
+        assert capped is False
+
+    def test_a_short_page_ends_the_window(self) -> None:
+        from apps.cli.ingest_integrated import fetch_window
+        from data.feeds.nse_integrated import PAGE_SIZE
+
+        full = [row(symbol=f"S{i:03d}") for i in range(PAGE_SIZE)]
+        client, calls = self._client([full, [row(symbol="TAIL")]], [999, 999])
+        with client:
+            frame, _claimed, capped = fetch_window(client, "01-03-2025", "21-09-2026", 0.0)
+        assert frame.height == PAGE_SIZE + 1
+        assert capped is False
+        # Two pages fetched, not a third: a short page is the end.
+        assert calls["n"] == 2
+
+    def test_hitting_the_cap_is_reported(self, monkeypatch) -> None:
+        """The one truncation this can detect, since the count cannot be
+        trusted for it."""
+        import apps.cli.ingest_integrated as module
+        from data.feeds.nse_integrated import PAGE_SIZE
+
+        monkeypatch.setattr(module, "MAX_PAGES", 3)
+        full = [row(symbol=f"S{i:03d}") for i in range(PAGE_SIZE)]
+        client, _calls = self._client([full] * 5, [9_999] * 5)
+        with client:
+            frame, _claimed, capped = module.fetch_window(client, "01-03-2025", "21-09-2026", 0.0)
+        assert capped is True
+        assert frame.height == PAGE_SIZE * 3
