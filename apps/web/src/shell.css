@@ -1082,3 +1082,32 @@ tbody tr:hover {
   background: var(--warn);
   opacity: 0.75;
 }
+
+/* Which book the money on this bar belongs to.
+ *
+ * The strip showed a P&L, a drawdown and a risk level with nothing saying they
+ * were simulated, and the first question anyone asks on seeing rupees is
+ * whether they are theirs. The badge sits immediately before the P&L because
+ * that is the number being qualified — put at the far end of the bar it would
+ * be a status light, not a label.
+ *
+ * `live` is the only one that is loud. Paper and dev are the safe, ordinary
+ * states and should not cry wolf; a bar that is always shouting is one nobody
+ * reads by the time it matters. */
+.vitals .plane {
+  padding: 1px 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  cursor: help;
+}
+
+.vitals .plane-live {
+  border-color: var(--loss);
+  background: var(--loss);
+  /* Against the filled red, not the bar. */
+  color: #fff;
+}

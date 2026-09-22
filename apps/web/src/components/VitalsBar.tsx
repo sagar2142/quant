@@ -182,9 +182,11 @@ function KillButton({
 
 export function VitalsBar({
   vitals,
+  environment,
   onKill,
 }: {
   vitals: Vitals;
+  environment: "dev" | "paper" | "live";
   onKill: (reason: string) => void;
 }) {
   return (
@@ -205,6 +207,23 @@ export function VitalsBar({
       </span>
 
       <span className="divider" aria-hidden="true" />
+
+      {/* Which book this money belongs to, attached to the money itself.
+          The bar showed a P&L, a drawdown and a risk level with nothing
+          anywhere saying they were simulated, and the first question anyone
+          asks on seeing a number in rupees is whether it is theirs. The badge
+          is not decoration: `dev` and `paper` are ledgers nobody funded, and
+          the difference between them and `live` is the whole of §21. */}
+      <span
+        className={`plane plane-${environment}`}
+        title={
+          environment === "live"
+            ? "Real orders, real money."
+            : "Simulated book. No order has reached an exchange, and nothing below is your money."
+        }
+      >
+        {environment === "live" ? "LIVE" : environment.toUpperCase()}
+      </span>
 
       {/* Sign and glyph both present, so direction survives a colourblind
           palette and a monochrome print (§12.2). */}

@@ -382,7 +382,7 @@ export function App({
   return (
     <div className="shell">
       <CommandBar symbol={symbol} venue={venue} onSymbol={pickSymbol} onVenue={setVenue}>
-        <VitalsBar vitals={state.vitals} onKill={onKill} />
+        <VitalsBar vitals={state.vitals} environment={state.environment} onKill={onKill} />
       </CommandBar>
 
       <div className="shell-body">
