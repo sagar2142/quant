@@ -27,6 +27,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from apps.api.auth import ReadAccess
+from apps.api.sessions import SessionCookie
 from core.clock import utc_now
 
 __all__ = ["INTERVALS", "build_candles_router"]
@@ -85,15 +86,31 @@ class CandleResponse(BaseModel):
     volume: list[float]
 
 
-def _broker_available() -> tuple[bool, str]:
-    """Whether intraday can be fetched at all, and why not when it cannot."""
-    from apps.api.trade import live_gates  # noqa: PLC0415 - avoids an import cycle
-    from trading.risk.engine import RiskEngine  # noqa: PLC0415
+def _broker_available(session: str | None = None) -> tuple[bool, str]:
+    """Whether intraday can be fetched at all, and why not when it cannot.
 
-    blocked = [gate for gate in live_gates(RiskEngine()) if not gate.ready]
-    if not blocked:
+    **Credentials, not the live-trading gate.** This asked `live_gates`, which
+    is the set standing between a click and the exchange: live environment,
+    live flag enabled, credentials, kill switch clear. Intraday candles are
+    market data — reading them places no order and risks nothing — so three of
+    those four had no bearing on it, and the first one to fail decided the
+    answer.
+
+    The effect was that charting a one-minute bar required the system to be
+    armed for live trading, and the reason it gave was "(Environment)": paper
+    mode, which is the correct and intended state. An operator with working
+    broker credentials could not open an intraday chart, and the explanation
+    pointed at a setting they should not change.
+    """
+    from apps.api.trade_gates import credential_gate  # noqa: PLC0415 - avoids a cycle
+
+    gate = credential_gate(session)
+    if gate.ready:
         return True, "available"
-    return False, f"needs a broker connection ({blocked[0].name})"
+    # The gate's own words. It knows whether the account has no keys, or has
+    # keys that are present but empty -- a distinction that matters at 08:59
+    # when the daily login has not been done.
+    return False, gate.detail
 
 
 def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
@@ -144,15 +161,21 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     )
 
 
-def _frombroker_for(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
+def _frombroker_for(
+    symbol: str,
+    venue: str,
+    sessions: int,
+    interval: Interval,
+    session: str | None = None,
+) -> CandleResponse:
     """Intraday, from the broker."""
-    usable, reason = _broker_available()
+    usable, reason = _broker_available(session)
     if not usable:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{interval.label} candles are intraday, and the stored panel holds daily bars "
-                f"only. They come from the broker, which is not connected: {reason}."
+                f"{interval.label} candles are intraday, and the stored panel holds daily "
+                f"bars only. They come from the broker: {reason}."
             ),
         )
 
@@ -176,7 +199,10 @@ def _frombroker_for(symbol: str, venue: str, sessions: int, interval: Interval) 
 
     from apps.api.trade_account import broker_for  # noqa: PLC0415
 
-    broker = broker_for()
+    # The signed-in account's stored keys, where there are any. Without the
+    # session this falls back to the environment, so a user who connected a
+    # broker through the console would be told to connect one.
+    broker = broker_for(session)
     rows = broker.candles(  # type: ignore[attr-defined]
         symbol.upper(),
         start.strftime("%Y-%m-%d %H:%M:%S"),
@@ -203,14 +229,14 @@ def build_candles_router() -> APIRouter:
     router = APIRouter(tags=["analytics"])
 
     @router.get("/intervals", response_model=list[IntervalInfo], dependencies=[ReadAccess])
-    def intervals() -> list[IntervalInfo]:
+    def intervals(session: SessionCookie = None) -> list[IntervalInfo]:
         """Which candle sizes exist, and which are usable right now.
 
         Reported rather than assumed by the console: intraday depends on a
         broker connection, and a chart offering a 1-minute button that silently
         returns nothing is worse than one that says why it is unavailable.
         """
-        usable, reason = _broker_available()
+        usable, reason = _broker_available(session)
         return [
             IntervalInfo(
                 key=interval.key,
@@ -237,6 +263,7 @@ def build_candles_router() -> APIRouter:
         interval: str = Query("1d"),
         sessions: int = Query(0, ge=0),
         venue: str = Query("NSE"),
+        session: SessionCookie = None,
     ) -> CandleResponse:
         """Candles for one security at one interval."""
         chosen = BY_KEY.get(interval.lower())
@@ -248,6 +275,6 @@ def build_candles_router() -> APIRouter:
 
         if chosen.from_panel:
             return _from_panel(symbol, venue, sessions, chosen)
-        return _frombroker_for(symbol, venue, sessions, chosen)
+        return _frombroker_for(symbol, venue, sessions, chosen, session)
 
     return router
