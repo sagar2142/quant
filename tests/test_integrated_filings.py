@@ -13,7 +13,8 @@ rather than written under a guessed identity.
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
+from itertools import pairwise
 
 import polars as pl
 import pytest
@@ -256,3 +257,45 @@ class TestTransientFailures:
         ):
             _get(client, "https://example.test/x", 0.0)
         assert calls["n"] == ATTEMPTS
+
+
+class TestSlicingTheWindow:
+    """An eighteen-month backfill is written in pieces, not at the end.
+
+    The whole window in one walk is four hundred-odd pages and tens of
+    thousands of documents, and losing the connection anywhere in it discards
+    everything fetched. That happened at page 470.
+    """
+
+    def test_a_window_is_cut_into_inclusive_slices(self) -> None:
+        from apps.cli.ingest_integrated import _slices
+
+        cuts = _slices(date(2026, 1, 1), date(2026, 3, 31), 30)
+        assert cuts[0] == (date(2026, 1, 1), date(2026, 1, 30))
+        assert cuts[1][0] == date(2026, 1, 31)
+        # The last slice stops at the window's end, never past it.
+        assert cuts[-1][1] == date(2026, 3, 31)
+
+    def test_the_slices_cover_the_window_without_overlapping(self) -> None:
+        from apps.cli.ingest_integrated import _slices
+
+        lo, hi = date(2025, 3, 1), date(2026, 9, 21)
+        cuts = _slices(lo, hi, 30)
+        assert cuts[0][0] == lo
+        assert cuts[-1][1] == hi
+        for earlier, later in pairwise(cuts):
+            # Contiguous: a day between two slices is a day nobody fetches.
+            assert later[0] == earlier[1] + timedelta(days=1)
+
+    def test_a_window_shorter_than_a_slice_is_one_slice(self) -> None:
+        from apps.cli.ingest_integrated import _slices
+
+        assert _slices(date(2026, 9, 1), date(2026, 9, 3), 30) == [
+            (date(2026, 9, 1), date(2026, 9, 3))
+        ]
+
+    def test_a_single_day_still_produces_a_slice(self) -> None:
+        from apps.cli.ingest_integrated import _slices
+
+        day = date(2026, 9, 21)
+        assert _slices(day, day, 30) == [(day, day)]

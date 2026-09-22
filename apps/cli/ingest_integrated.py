@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 import sys
 import time
-from datetime import timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import httpx
@@ -91,6 +91,16 @@ def _get(client: httpx.Client, url: str, pause: float) -> httpx.Response:
             if attempt < ATTEMPTS:
                 time.sleep(max(pause, 1.0) * attempt)
     raise ResultsFormatError(f"{ATTEMPTS} attempts failed for {url}: {last}")
+
+
+def _as_date(value: str) -> date:
+    """`DD-MM-YYYY`, as the endpoint spells it.
+
+    A calendar day with no time in it, so there is no zone to attach: the
+    window is a pair of dates the exchange filters on, not an instant.
+    """
+    parsed = datetime.strptime(value, "%d-%m-%Y")  # noqa: DTZ007 - a date, not an instant
+    return parsed.date()
 
 
 def panel_symbols(lake: Path) -> dict[str, str]:
@@ -207,7 +217,71 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Documents to fetch. 0 fetches every one -- hours, for a backfill.",
     )
     parser.add_argument("--no-xbrl", action="store_true", help="Filing dates only, no numbers")
+    parser.add_argument(
+        "--chunk-days",
+        type=int,
+        default=30,
+        help="Days per slice. Each is written before the next is fetched.",
+    )
     return parser.parse_args(argv)
+
+
+def _slices(lo: date, hi: date, days: int) -> list[tuple[date, date]]:
+    """The window, cut into pieces each small enough to finish.
+
+    One slice per `days`, inclusive at both ends. A whole eighteen-month
+    backfill in a single walk is four hundred-odd pages and tens of thousands
+    of documents, and losing the connection anywhere in it discards everything
+    fetched -- which is what happened at page 470. Each slice is written before
+    the next is asked for, so an interruption costs one slice and a re-run
+    resumes from the store rather than from the beginning.
+    """
+    cuts: list[tuple[date, date]] = []
+    edge = lo
+    while edge <= hi:
+        stop = min(edge + timedelta(days=days - 1), hi)
+        cuts.append((edge, stop))
+        edge = stop + timedelta(days=1)
+    return cuts
+
+
+def ingest_slice(  # noqa: PLR0913, PLR0917 - a slice is its window and its context
+    client: httpx.Client,
+    lake: Path,
+    symbols: dict[str, str],
+    lo: str,
+    hi: str,
+    args: argparse.Namespace,
+) -> tuple[int, int, int]:
+    """One slice, fetched and written.
+
+    Returns:
+        Rows written, how many carried numbers, and how many were refused.
+    """
+    filings, claimed, capped = fetch_window(client, lo, hi, args.pause)
+    if filings.is_empty():
+        print(f"  {lo}..{hi}: no filings")
+        return 0, 0, 0
+
+    resolved, unresolved = resolve_isins(filings, symbols)
+    print(f"  {lo}..{hi}: {filings.height:,} filings (claimed {claimed:,})")
+    if capped:
+        # The one truncation this can actually detect. The claim is not usable
+        # for it: the same window has answered 44,641 and 15.
+        print(f"    TRUNCATED at the {MAX_PAGES:,}-page cap; narrow --chunk-days.")
+    if unresolved:
+        # Named, never silent. These are real filings this system cannot key.
+        print(f"    unresolved ({len(unresolved)}): {', '.join(unresolved[:8])}")
+    if resolved.is_empty():
+        return 0, 0, 0
+
+    if args.no_xbrl:
+        return FundamentalStore(lake).write(resolved), 0, 0
+
+    priced, got, refused = attach_numbers(client, resolved, args.xbrl_limit, args.pause)
+    written = FundamentalStore(lake).write(priced)
+    print(f"    {written:,} written, {got:,} with numbers, {refused:,} refused")
+    return written, got, refused
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -215,8 +289,11 @@ def run(argv: list[str] | None = None) -> int:
     lake = Path(args.lake) if args.lake else settings.lake
 
     today = utc_now().date()
-    hi = args.end or today.strftime("%d-%m-%Y")
-    lo = args.start or (today - timedelta(days=args.days)).strftime("%d-%m-%Y")
+    hi = _as_date(args.end) if args.end else today
+    lo = _as_date(args.start) if args.start else today - timedelta(days=args.days)
+    if lo > hi:
+        print(f"the window ends before it starts: {lo} .. {hi}")
+        return 1
 
     try:
         symbols = panel_symbols(lake)
@@ -224,46 +301,35 @@ def run(argv: list[str] | None = None) -> int:
         print(f"{exc}\nRun: python -m apps.cli.ingest_nse --start 2019-01-01")
         return 1
 
+    cuts = _slices(lo, hi, args.chunk_days)
+    print(f"{lo} .. {hi}  in {len(cuts)} slice(s) of up to {args.chunk_days} day(s)")
+
+    written = got = refused = 0
+    failed: list[str] = []
     with httpx.Client(headers=NSE_HEADERS, timeout=60, follow_redirects=True) as client:
         client.get(WARMUP_URL)
-        try:
-            filings, claimed, capped = fetch_window(client, lo, hi, args.pause)
-        except ResultsFormatError as exc:
-            print(f"integrated filings unavailable: {exc}")
-            return 1
+        for piece_lo, piece_hi in cuts:
+            lo_s = piece_lo.strftime("%d-%m-%Y")
+            hi_s = piece_hi.strftime("%d-%m-%Y")
+            try:
+                rows, numbers, bad = ingest_slice(client, lake, symbols, lo_s, hi_s, args)
+            except ResultsFormatError as exc:
+                # One slice lost, not the run. Named at the end so a partial
+                # backfill is a stated fact rather than a silent shortfall.
+                print(f"    FAILED {lo_s}..{hi_s}: {exc}")
+                failed.append(f"{lo_s}..{hi_s}")
+                continue
+            written += rows
+            got += numbers
+            refused += bad
 
-        if filings.is_empty():
-            print(f"{lo}..{hi}: no filings")
-            return 0
-
-        resolved, unresolved = resolve_isins(filings, symbols)
-        print(f"{lo}..{hi}: {filings.height:,} filings (endpoint claimed {claimed:,})")
-        if capped:
-            # The one truncation this can actually detect. The claim is not
-            # usable for it: the same window has answered 44,641 and 15.
-            print(
-                f"  TRUNCATED at the {MAX_PAGES:,}-page cap. There is more behind it; "
-                "narrow the window or raise MAX_PAGES."
-            )
-        if unresolved:
-            # Named, never silent. These are real filings this system cannot
-            # key, and the count is what says whether that matters.
-            print(f"  unresolved symbols ({len(unresolved)}): {', '.join(unresolved[:12])}")
-        if resolved.is_empty():
-            print("  nothing resolvable against the panel")
-            return 1
-
-        if args.no_xbrl:
-            written = FundamentalStore(lake).write(resolved)
-            print(f"  {written:,} rows written, dates only")
-            return 0
-
-        priced, got, refused = attach_numbers(client, resolved, args.xbrl_limit, args.pause)
-
-    written = FundamentalStore(lake).write(priced)
-    print(f"  {written:,} rows written, {got:,} with numbers, {refused:,} refused")
+    print("")
+    print(f"{written:,} rows written, {got:,} with numbers, {refused:,} refused")
+    if failed:
+        print(f"{len(failed)} slice(s) failed and hold no data: {', '.join(failed[:6])}")
+        print("Re-run the same command; stored filings are merged, not duplicated.")
     print("Read them point-in-time: FundamentalStore(lake).view(as_of)")
-    return 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":
