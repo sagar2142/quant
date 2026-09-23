@@ -240,7 +240,8 @@ def assemble_context(lake: Path, venue: str = "NSE", horizon: int = 0) -> WatchC
 
     drawdown: Decimal | None = None
     try:
-        from apps.api.book import DEFAULT_STATE_DIR, _latest_marks  # noqa: PLC0415
+        from apps.api.book import DEFAULT_STATE_DIR  # noqa: PLC0415
+        from apps.api.panel_source import _latest_marks  # noqa: PLC0415
 
         snapshot = book_snapshot(DEFAULT_STATE_DIR, _latest_marks(None))
         drawdown = snapshot.drawdown

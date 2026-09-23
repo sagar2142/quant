@@ -33,6 +33,9 @@ export type FeedHealth = "ok" | "degraded" | "down";
 export interface Vitals {
   feeds: { name: string; health: FeedHealth }[];
   stalenessSeconds: number | null;
+  //: Whether a broker account was read at all. Every money field below
+  //: is null when it is false, and the badge says so.
+  accountConnected: boolean;
   dayPnl: number | null;
   dayPnlPct: number | null;
   /** Negative, matching the rungs: -0.0015 is a 0.15% drawdown. */
@@ -73,12 +76,22 @@ function healthClass(health: FeedHealth): string {
  * Drawdown position on the pre-committed ladder (§8). Filled blocks show how
  * many rungs have engaged — the same information the risk engine acts on.
  */
-function LadderMeter({ drawdown, rungs }: { drawdown: number | null; rungs: number[] }) {
+function LadderMeter({
+  drawdown,
+  rungs,
+}: {
+  drawdown: number | null;
+  rungs: number[];
+}) {
   // An unmeasured drawdown engages nothing. Rungs are negative, and so is
   // `drawdown`, so this comparison reads "deeper than the rung".
-  const engaged = drawdown === null ? 0 : rungs.filter((rung) => drawdown <= rung).length;
+  const engaged =
+    drawdown === null ? 0 : rungs.filter((rung) => drawdown <= rung).length;
   return (
-    <span className="ladder" title={`ladder: ${engaged}/${rungs.length} rungs engaged`}>
+    <span
+      className="ladder"
+      title={`ladder: ${engaged}/${rungs.length} rungs engaged`}
+    >
       {rungs.map((rung, index) => (
         <span
           key={rung}
@@ -113,7 +126,8 @@ function KillButton({
   useEffect(() => {
     if (!confirming) return;
     const away = (event: MouseEvent) => {
-      if (box.current && !box.current.contains(event.target as Node)) setConfirming(false);
+      if (box.current && !box.current.contains(event.target as Node))
+        setConfirming(false);
     };
     document.addEventListener("mousedown", away);
     return () => document.removeEventListener("mousedown", away);
@@ -194,7 +208,10 @@ export function VitalsBar({
       <span className="feeds">
         {vitals.feeds.map((feed) => (
           <span key={feed.name} className="feed">
-            <span className={`dot ${healthClass(feed.health)}`} aria-hidden="true">
+            <span
+              className={`dot ${healthClass(feed.health)}`}
+              aria-hidden="true"
+            >
               ●
             </span>
             <span className="feed-name">{feed.name}</span>
@@ -215,14 +232,24 @@ export function VitalsBar({
           is not decoration: `dev` and `paper` are ledgers nobody funded, and
           the difference between them and `live` is the whole of §21. */}
       <span
-        className={`plane plane-${environment}`}
+        className={
+          vitals.accountConnected
+            ? `plane plane-${environment}`
+            : "plane plane-none"
+        }
         title={
-          environment === "live"
-            ? "Real orders, real money."
-            : "Simulated book. No order has reached an exchange, and nothing below is your money."
+          !vitals.accountConnected
+            ? "No broker connected, so there is no account to report. The figures beside this are unmeasured, not zero."
+            : environment === "live"
+              ? "Real orders, real money."
+              : "Orders are simulated. Nothing reaches an exchange."
         }
       >
-        {environment === "live" ? "LIVE" : environment.toUpperCase()}
+        {!vitals.accountConnected
+          ? "NO ACCOUNT"
+          : environment === "live"
+            ? "LIVE"
+            : environment.toUpperCase()}
       </span>
 
       {/* Sign and glyph both present, so direction survives a colourblind
@@ -241,7 +268,9 @@ export function VitalsBar({
 
       <span className="divider" aria-hidden="true" />
 
-      <span className="risk num">risk {formatLevel(vitals.riskUtilisation)}</span>
+      <span className="risk num">
+        risk {formatLevel(vitals.riskUtilisation)}
+      </span>
 
       <span className="spacer" />
       <KillButton engaged={vitals.killEngaged} onEngage={onKill} />

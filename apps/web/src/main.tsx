@@ -49,6 +49,9 @@ const EMPTY: ConsoleState = {
   // this process has never seen.
   vitals: {
     feeds: [],
+    // Nothing has been read before the first poll, which is exactly what
+    // "no account" means.
+    accountConnected: false,
     stalenessSeconds: null,
     dayPnl: null,
     dayPnlPct: null,
@@ -188,6 +191,7 @@ function Console() {
           vitals: {
             feeds: vitals.feeds,
             stalenessSeconds: nullable(vitals.staleness_seconds),
+            accountConnected: Boolean(vitals.account_connected),
             dayPnl: nullable(vitals.day_pnl),
             dayPnlPct: nullable(vitals.day_pnl_pct),
             drawdown: nullable(vitals.drawdown),

@@ -1111,3 +1111,12 @@ tbody tr:hover {
   /* Against the filled red, not the bar. */
   color: #fff;
 }
+
+/* No broker connected: the badge says so rather than naming a trading plane
+ * beside a row of em dashes, which reads as a P&L that is unknown when in
+ * fact there is no book to have one. Muted, because it is the ordinary
+ * starting state and not a fault. */
+.vitals .plane-none {
+  border-style: dashed;
+  color: var(--text-tertiary);
+}

@@ -16,6 +16,7 @@ than an empty frame three layers in that reads as "this symbol has no history".
 
 from __future__ import annotations
 
+from decimal import Decimal
 from functools import lru_cache
 
 import polars as pl
@@ -23,6 +24,7 @@ from fastapi import HTTPException
 
 from core.clock import as_decision_time, utc_now
 from core.config import settings
+from core.instruments import InstrumentId
 from data.feeds.nse_indices import BENCHMARK
 from data.store.bars import NoDataError
 from data.store.indices import IndexStore
@@ -80,11 +82,14 @@ __all__ = [
     "SEARCH_LIMIT",
     "SUGGESTIONS",
     "VENUES",
+    "_clusters_for",
     "_index_fingerprint",
     "_lake_fingerprint",
+    "_latest_marks",
     "_not_found",
     "_panel",
     "_read_panel",
+    "_symbol_map",
     "_windowed",
     "benchmark",
     "benchmark_names",
@@ -248,3 +253,107 @@ def latest_quote(symbol: str, venue: str = DEFAULT_VENUE) -> dict[str, object] |
         "adv": float(turnover or 0.0),
         "as_of": last["event_time"][0].date().isoformat(),
     }
+
+
+# ---- marks, symbols and clusters -------------------------------------
+#
+# Panel lookups the account screens and the forward test both need. They
+# sat in `book.py` and moved with the paper routes when those were split
+# out, which left the account side without them -- they belong to neither,
+# and this is where the panel is already read.
+
+
+def _clusters_for(source: object | None, held: tuple[InstrumentId, ...]) -> dict[InstrumentId, str]:
+    """Correlation groups over the names currently held.
+
+    Computed for the book rather than the whole panel: the concentration limit
+    is about what you are holding, and clustering three thousand names to label
+    nine of them would cost seconds per request for no extra information.
+    """
+    if not held:
+        return {}
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
+    from quant.analytics.clusters import assign_clusters  # noqa: PLC0415
+
+    try:
+        history = source if isinstance(source, pl.DataFrame) else _panel()
+        return assign_clusters(history, held)
+    except Exception:  # noqa: BLE001 - a monitoring surface must not 500 on data
+        return {}
+
+
+def _symbol_map(source: object | None) -> dict[InstrumentId, str]:
+    """Current venue symbol per instrument, for display only.
+
+    An `instrument_id` is `NSE:INE340A01012`, so taking the last colon-segment
+    yielded the ISIN and the Positions screen listed twelve-character ISINs
+    where an operator expects BIRLACORPN. Resolved from the panel instead.
+
+    Display only, and deliberately so: §3.3 is explicit that a symbol is not
+    identity. The `instrument_id` remains the key everywhere it matters, and a
+    name whose ticker cannot be resolved falls back to showing the id rather
+    than an empty cell.
+    """
+    return _resolve(source)[1]
+
+
+def _latest_marks(source: object | None) -> dict[InstrumentId, Decimal]:
+    """Most recent close per instrument, for marking the book.
+
+    Falls back to an empty map when the panel cannot be read: positions then
+    show at cost, which is visibly wrong rather than invisibly stale.
+    """
+    return _resolve(source)[0]
+
+
+def _tail(history: pl.DataFrame) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+    """Last close and last symbol per instrument, in a single pass.
+
+    Both maps come from the same sort because they answer the same question of
+    the same rows. Computing them separately sorted 3.3M rows twice for one
+    screen.
+    """
+    latest = (
+        history.sort("event_time")
+        .group_by("instrument_id")
+        .agg(pl.col("close").last(), pl.col("symbol").last())
+    )
+    marks = {
+        InstrumentId(i): Decimal(str(c))
+        for i, c in zip(latest["instrument_id"], latest["close"], strict=True)
+    }
+    symbols = {
+        InstrumentId(i): str(s)
+        for i, s in zip(latest["instrument_id"], latest["symbol"], strict=True)
+    }
+    return marks, symbols
+
+
+@lru_cache(maxsize=1)
+def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+    """`_tail` over the shared panel, computed once per process.
+
+    **The console polls once a second**, and three endpoints now need these
+    maps. Sorting 3.3M rows per request meant three full sorts per second for a
+    result that cannot change until the lake is re-ingested and the process
+    restarts — the same reasoning that caches `_panel` itself.
+    """
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
+
+    return _tail(_panel())
+
+
+def _resolve(
+    source: object | None,
+) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+    """Marks and symbols, from an injected panel or the cached one.
+
+    An injected frame is a test fixture and is never cached — caching it would
+    leak one test's panel into the next.
+    """
+    try:
+        if isinstance(source, pl.DataFrame):
+            return _tail(source)
+        return _cached_tail()
+    except Exception:  # noqa: BLE001 - a monitoring surface must not 500 on data
+        return {}, {}

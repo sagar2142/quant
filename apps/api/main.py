@@ -26,10 +26,11 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from apps.api.account_book import live_snapshot
 from apps.api.accounts import build_accounts_router, write_settings
 from apps.api.analytics import build_analytics_router
 from apps.api.auth import ReadAccess, WriteAccess
-from apps.api.book import DEFAULT_STATE_DIR, _latest_marks, build_book_router
+from apps.api.book import DEFAULT_STATE_DIR, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
 from apps.api.drift import build_drift_router
@@ -39,8 +40,9 @@ from apps.api.lab import build_lab_router
 from apps.api.lifespan import warm_backends
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
+from apps.api.paper_book import build_paper_router
 from apps.api.research import build_research_router
-from apps.api.snapshot import book_snapshot
+from apps.api.sessions import SessionCookie
 from apps.api.trade import build_trade_router
 from core.clock import UTC, utc_now
 from core.config import settings
@@ -162,6 +164,11 @@ class VitalsResponse(BaseModel):
     """
 
     feeds: list[FeedStatus]
+    #: Whether a broker account was read at all. False makes every money field
+    #: below null by construction, and the console says "no account" rather
+    #: than naming a trading plane beside a row of em dashes -- which reads as
+    #: a P&L that is unknown, when in fact there is no book to have one.
+    account_connected: bool = False
     staleness_seconds: float | None
     day_pnl: Decimal | None
     day_pnl_pct: Decimal | None
@@ -229,6 +236,9 @@ def create_app(
     # Risk limits and the paper book. Read-only; the console's ops screens had
     # no source at all before this and rendered blank.
     app.include_router(build_book_router())
+    # The forward test, beside the research it is rather than the account it
+    # is not (35).
+    app.include_router(build_paper_router())
     # Its own route because it runs a backtest. The console's poll
     # must not carry seconds of work every second (35).
     app.include_router(build_drift_router(DEFAULT_STATE_DIR))
@@ -268,15 +278,20 @@ def create_app(
         }
 
     @app.get("/vitals", response_model=VitalsResponse, dependencies=[ReadAccess])
-    def vitals() -> VitalsResponse:
+    def vitals(session: SessionCookie = None) -> VitalsResponse:
         """The bar that never scrolls away (§12.7).
 
-        Read from the paper state file the daemon writes each cycle — the same
-        file the book and reconciliation read, so there is no second source to
-        drift out of sync with. Anything not derivable from it is null, never
-        zero.
+        **The connected broker's account, or none.** This read the paper book,
+        so a console with no broker and no capital still showed a P&L in
+        rupees, a drawdown and a risk utilisation, all of it derived from a
+        simulated ten lakh nobody had funded. Anything not derivable is null,
+        never zero — and with no account connected, that is everything.
+
+        The paper book is still measured and still matters. It is the forward
+        test M9 requires, and it is reported as research under `/paper`, which
+        is what it is.
         """
-        snapshot = book_snapshot(DEFAULT_STATE_DIR, _latest_marks(None))
+        snapshot = live_snapshot(session)
         lake_age = _lake_staleness()
 
         utilisation: Decimal | None = None
@@ -289,6 +304,7 @@ def create_app(
         derivatives_age = _derivatives_staleness()
 
         return VitalsResponse(
+            account_connected=snapshot.present,
             feeds=[
                 FeedStatus(
                     name="nse",

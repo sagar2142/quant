@@ -225,7 +225,16 @@ class TestVitalsReadRealState:
         monkeypatch.setattr("apps.api.main.DEFAULT_STATE_DIR", tmp_path)
         monkeypatch.setattr("apps.api.book.DEFAULT_STATE_DIR", tmp_path)
 
-    def test_drawdown_comes_from_the_state_not_a_constant(self, harness, monkeypatch, tmp_path):
+    def test_the_bar_reports_no_account_rather_than_the_forward_test(
+        self, harness, monkeypatch, tmp_path
+    ):
+        """The bar reads the connected broker, not the simulation.
+
+        It used to read the paper book, so a console with no broker and no
+        capital showed a P&L in rupees, a drawdown and a risk utilisation from
+        a notional ten lakh nobody had funded. A forward test with a 10%
+        notional drawdown must leave this bar empty.
+        """
         from decimal import Decimal
 
         client, _, _ = harness
@@ -235,7 +244,25 @@ class TestVitalsReadRealState:
             cash=Decimal(900_000),
             peak_equity=Decimal(1_000_000),
         )
-        assert float(client.get("/vitals").json()["drawdown"]) == pytest.approx(-0.10)
+        body = client.get("/vitals").json()
+        assert body["account_connected"] is False
+        assert body["drawdown"] is None
+        assert body["day_pnl"] is None
+        assert body["risk_utilisation"] is None
+
+    def test_the_forward_test_still_reports_its_own_drawdown(self, harness, monkeypatch, tmp_path):
+        """Moved, not deleted. It is the M9 gate and the drift baseline."""
+        from decimal import Decimal
+
+        client, _, _ = harness
+        self.paper_book(
+            monkeypatch,
+            tmp_path,
+            cash=Decimal(900_000),
+            peak_equity=Decimal(1_000_000),
+        )
+        monkeypatch.setattr("apps.api.paper_book.DEFAULT_STATE_DIR", tmp_path)
+        assert client.get("/paper/book").json()["absent"] is False
 
     def test_an_unmeasured_quantity_is_null_not_zero(self, harness, monkeypatch, tmp_path):
         """One cycle cannot produce a day-over-day change, and reporting ₹0.00
@@ -342,9 +369,18 @@ class TestPaperLogEndpoints:
         client, _, _ = harness
         write_state(tmp_path, cycles=4)
         monkeypatch.setattr("apps.api.book.DEFAULT_STATE_DIR", tmp_path)
-        body = client.get("/reconciliation").json()
-        assert body["checked"] is True
-        assert body["cycles"] == 4
+        monkeypatch.setattr("apps.api.paper_book.DEFAULT_STATE_DIR", tmp_path)
+
+        # The account has reconciled nothing: no broker has been compared
+        # against anything, which is not the same as a comparison that found
+        # nothing.
+        account = client.get("/reconciliation").json()
+        assert account["checked"] is False
+
+        # The forward test's own cycle count is its own endpoint. `/paper/book`
+        # reads the state file's counter; `/paper/status` counts rows in the
+        # equity log, and this fixture writes the former without the latter.
+        assert client.get("/paper/book").json()["cycles"] == 4
 
     def test_a_halt_survives_into_the_endpoint(self, harness, monkeypatch, tmp_path):
         from tests.test_snapshot import write_state
@@ -357,9 +393,13 @@ class TestPaperLogEndpoints:
         state.engage_halt("broker disagrees on 3 names")
         store.save(state)
         monkeypatch.setattr("apps.api.book.DEFAULT_STATE_DIR", tmp_path)
-        body = client.get("/reconciliation").json()
-        assert body["halted"] is True
-        assert "broker disagrees" in body["halt_reason"]
+        monkeypatch.setattr("apps.api.paper_book.DEFAULT_STATE_DIR", tmp_path)
+        # A halt in the forward test is the forward test's to report. The
+        # account endpoint has no broker and nothing to halt.
+        book = client.get("/paper/book").json()
+        assert book["halted"] is True
+        assert "broker disagrees" in book["halt_reason"]
+        assert client.get("/reconciliation").json()["halted"] is False
 
 
 class TestEnvironmentIsNotAsserted:

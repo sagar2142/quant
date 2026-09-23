@@ -18,6 +18,7 @@ import { Factors } from "./Factors";
 import { Lab } from "./Lab";
 import { Research } from "./Research";
 import { RiskModel } from "./RiskModel";
+import { ForwardTest } from "./ForwardTest";
 import { Screener } from "./Screener";
 import { Pairs } from "./Pairs";
 import { Sectors } from "./Sectors";
@@ -31,18 +32,53 @@ export type ResearchTab =
   | "sectors"
   | "factors"
   | "riskmodel"
-  | "lab";
+  | "lab"
+  | "forward";
 
-export const RESEARCH_TABS: { id: ResearchTab; label: string; hint: string }[] = [
-  { id: "security", label: "Security", hint: "One name, fully decomposed" },
-  { id: "screener", label: "Screener", hint: "Which names, rather than what is this name" },
-  { id: "crosssection", label: "Cross-section", hint: "Correlation, clusters and weights" },
-  { id: "pairs", label: "Pairs", hint: "Which names share a stationary spread" },
-  { id: "sectors", label: "Sectors", hint: "What the universe is actually made of" },
-  { id: "factors", label: "Factors", hint: "Signal scores across the universe" },
-  { id: "riskmodel", label: "Risk model", hint: "What the book is actually exposed to" },
-  { id: "lab", label: "Lab", hint: "Run a backtest, or put one through the gauntlet" },
-];
+export const RESEARCH_TABS: { id: ResearchTab; label: string; hint: string }[] =
+  [
+    { id: "security", label: "Security", hint: "One name, fully decomposed" },
+    {
+      id: "screener",
+      label: "Screener",
+      hint: "Which names, rather than what is this name",
+    },
+    {
+      id: "crosssection",
+      label: "Cross-section",
+      hint: "Correlation, clusters and weights",
+    },
+    {
+      id: "pairs",
+      label: "Pairs",
+      hint: "Which names share a stationary spread",
+    },
+    {
+      id: "sectors",
+      label: "Sectors",
+      hint: "What the universe is actually made of",
+    },
+    {
+      id: "factors",
+      label: "Factors",
+      hint: "Signal scores across the universe",
+    },
+    {
+      id: "riskmodel",
+      label: "Risk model",
+      hint: "What the book is actually exposed to",
+    },
+    {
+      id: "lab",
+      label: "Lab",
+      hint: "Run a backtest, or put one through the gauntlet",
+    },
+    {
+      id: "forward",
+      label: "Forward test",
+      hint: "The simulation run forward, and how far it drifts from the backtest",
+    },
+  ];
 
 export interface ResearchDeskProps {
   tab: ResearchTab;
@@ -92,16 +128,23 @@ export function ResearchDesk({
             onTradeContract={onTradeContract}
           />
         )}
-        {tab === "screener" && <Screener onPick={(picked) => {
-          onSymbol(picked);
-          onTab("security");
-        }} />}
-        {tab === "crosssection" && <Analytics key={symbol || "none"} initialSymbols={symbol} />}
+        {tab === "screener" && (
+          <Screener
+            onPick={(picked) => {
+              onSymbol(picked);
+              onTab("security");
+            }}
+          />
+        )}
+        {tab === "crosssection" && (
+          <Analytics key={symbol || "none"} initialSymbols={symbol} />
+        )}
         {tab === "pairs" && <Pairs />}
         {tab === "sectors" && <Sectors />}
         {tab === "factors" && <Factors />}
         {tab === "riskmodel" && <RiskModel />}
         {tab === "lab" && <Lab />}
+        {tab === "forward" && <ForwardTest />}
       </div>
     </div>
   );
