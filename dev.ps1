@@ -25,7 +25,8 @@
 param(
     [int]$Port = 0,
     [switch]$ApiOnly,
-    [switch]$WebOnly
+    [switch]$WebOnly,
+    [switch]$Force
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,15 +44,54 @@ if ($Port -eq 0) {
 }
 $env:NEUTRON_API_PORT = "$Port"
 
+# ORPHANED WORKERS. uvicorn --reload runs a parent that watches files and a
+# child that serves them. Kill the parent alone -- a closed window, a Ctrl-C
+# that only reached one of them -- and the child keeps the socket and stops
+# reloading. It then serves whatever the code said when it started, for days,
+# while every edit appears to do nothing. That has cost this project real
+# hours, twice, and the second time the child was three days old.
+#
+# The socket's owner is reported as a pid with no process behind it in that
+# state, so naming the owner is not enough: the workers are found by command
+# line and named too.
+function Get-UvicornProcesses {
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -match 'uvicorn|spawn_main' }
+}
+
 $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
 if ($busy -and -not $WebOnly) {
-    # Named rather than "address in use": a stale uvicorn from an earlier
-    # session serving old code is the common case, and it presents as edits
-    # that appear to do nothing.
-    $owner = (Get-Process -Id $busy[0].OwningProcess -ErrorAction SilentlyContinue).ProcessName
-    Write-Host "Port $Port is already held by $owner (pid $($busy[0].OwningProcess))." -ForegroundColor Red
-    Write-Host "Stop it, or choose another:  .\dev.ps1 -Port 8010" -ForegroundColor DarkGray
-    exit 1
+    $ownerPid = $busy[0].OwningProcess
+    $owner = (Get-Process -Id $ownerPid -ErrorAction SilentlyContinue).ProcessName
+    $workers = @(Get-UvicornProcesses)
+
+    if ($Force) {
+        foreach ($w in $workers) {
+            Write-Host "  stopping uvicorn pid $($w.ProcessId)" -ForegroundColor Yellow
+            Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+        if ($owner) { Stop-Process -Id $ownerPid -Force -ErrorAction SilentlyContinue }
+        Start-Sleep -Seconds 2
+        $busy = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    }
+
+    if ($busy) {
+        if ($owner) {
+            Write-Host "Port $Port is held by $owner (pid $ownerPid)." -ForegroundColor Red
+        } else {
+            # The giveaway for an orphan: a listening socket whose owner has
+            # already exited.
+            Write-Host "Port $Port is held by pid $ownerPid, which no longer exists." -ForegroundColor Red
+            Write-Host "That is an orphaned worker: it is still serving, and it stopped reloading." -ForegroundColor Red
+        }
+        foreach ($w in @(Get-UvicornProcesses)) {
+            Write-Host "  uvicorn pid $($w.ProcessId), started $($w.CreationDate)" -ForegroundColor DarkGray
+        }
+        Write-Host ""
+        Write-Host "Clear it and start:  .\dev.ps1 -Force" -ForegroundColor Cyan
+        Write-Host "Or use another port: .\dev.ps1 -Port 8010" -ForegroundColor DarkGray
+        exit 1
+    }
 }
 
 Write-Host ""

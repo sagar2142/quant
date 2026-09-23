@@ -70,6 +70,14 @@ STALE_CRITICAL_SECONDS = 10.0
 #: The lake holds one bar per session, so a weekend alone is two days old and
 #: healthy. Four days means a missed ingest; ten means the research on screen is
 #: being computed on prices from a fortnight ago.
+#: When this process began serving.
+#:
+#: An orphaned uvicorn worker keeps the socket and stops reloading, so it
+#: answers with whatever the code said when it started. Compared against a
+#: file's modification time, this says whether the server can possibly be
+#: running what is on disk.
+STARTED_AT = utc_now()
+
 LAKE_WARN_SECONDS = 4 * 24 * 3600
 LAKE_CRITICAL_SECONDS = 10 * 24 * 3600
 
@@ -275,6 +283,15 @@ def create_app(
             "live_enabled": settings.live_enabled,
             "kill_engaged": risk.is_killed,
             "as_of": utc_now().isoformat(),
+            # When this process began serving.
+            #
+            # An orphaned uvicorn worker keeps the socket and stops reloading,
+            # so it answers every request with whatever the code said when it
+            # started -- and every edit afterwards appears to do nothing. That
+            # has cost this project hours twice, and the second time the worker
+            # was three days old. A timestamp turns "is it stale?" from a
+            # suspicion into a comparison against when you last saved.
+            "started_at": STARTED_AT.isoformat(),
         }
 
     @app.get("/vitals", response_model=VitalsResponse, dependencies=[ReadAccess])
