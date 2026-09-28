@@ -297,7 +297,11 @@ export function VitalsBar({
         <span className="dot" aria-hidden="true">
           {vitals.accountConnected ? "●" : "○"}
         </span>
-        {vitals.broker ? vitals.broker.toUpperCase() : "NO BROKER"}
+        {/* Keyed on the connection, not on `broker` -- that is configuration
+            and reads "groww" on an install that has never stored a key, so
+            naming it here would have said GROWW at an account with no
+            credentials at all. */}
+        {vitals.accountConnected ? (vitals.broker || "broker").toUpperCase() : "NO BROKER"}
       </span>
 
       {/* Whether the exchange is open. Without it, "nothing is moving" reads
