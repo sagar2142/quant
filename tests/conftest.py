@@ -79,3 +79,31 @@ def db(db_available: bool) -> Iterator[object]:
     finally:
         conn.rollback()
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def _api_token_is_a_test_decision(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test's verdict depends on whether this machine has a token set.
+
+    `require_read` is open while no token is configured and required once one
+    is, which is the correct behaviour and made the suite a function of the
+    developer's `.env`. The moment a token was set -- which arming live
+    trading requires, since the kill switch is a mutating endpoint and is
+    refused outright without one -- forty-two endpoint tests began asserting
+    against 401 instead of the status they were written for.
+
+    That is the same defect `_pin_settings` was written for in
+    `test_live_safety`: tests that read ambient configuration prove whatever
+    the machine happens to be set to. Here it is neutralised rather than
+    pinned to a value, because these tests exercise the endpoints and not the
+    guard; the tests that do exercise the guard configure a token explicitly
+    and are unaffected, since they rebind the module themselves.
+
+    `apps.api.auth` does `from core.config import settings`, so it holds its
+    own reference and reassigning `core.config.settings` would not reach it.
+    The module attribute is what has to move.
+    """
+    import apps.api.auth as auth_module
+    import core.config as config_module
+
+    monkeypatch.setattr(auth_module, "settings", config_module.Settings(api_token=""))

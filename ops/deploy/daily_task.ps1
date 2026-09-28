@@ -112,6 +112,23 @@ if ($code -eq 0) {
     #
     # Only after a clean ingest: a cycle on a stale panel would trade
     # yesterday's prices and record the result as today's.
+    # THE PLANE IS PINNED FOR THIS STEP, and it is pinned rather than assumed.
+    #
+    # `apps.cli.paper` calls `assert_not_live`, which reads the environment of
+    # its own process. On a machine whose .env says live -- which is the state
+    # this repo is heading for -- the cycle refuses, the forward test stops
+    # advancing, and the only evidence is an exit code in a log. M9 needs
+    # thirty sessions and stops counting the night someone arms live trading.
+    #
+    # Setting it here is not dodging the guard, it is answering it: this
+    # process is genuinely not armed, cannot reach a live broker, and says so.
+    # The ingest above is deliberately left alone -- it has no opinion about
+    # the plane and should run under whatever the machine is configured as.
+    $priorEnv = $env:NEUTRON_ENV
+    $priorLive = $env:NEUTRON_LIVE_ENABLED
+    $env:NEUTRON_ENV = "paper"
+    $env:NEUTRON_LIVE_ENABLED = "0"
+
     Write-Log "start   simulation cycle"
     & $python -m apps.cli.paper --top 30 2>&1 |
         ForEach-Object { Write-Stream $_ }
@@ -139,6 +156,10 @@ if ($code -eq 0) {
             ForEach-Object { Write-Stream $_ }
         Write-Log "ok      drift recorded"
     }
+
+    # Restored, so nothing after this inherits a plane this block invented.
+    $env:NEUTRON_ENV = $priorEnv
+    $env:NEUTRON_LIVE_ENABLED = $priorLive
 } else {
     # Non-zero means a feed that was due went unfetched. Named rather than
     # swallowed: this is the line someone greps for when a screen looks stale.

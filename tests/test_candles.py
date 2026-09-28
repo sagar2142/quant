@@ -13,9 +13,10 @@ class TestIntradayNeedsCredentialsNotLiveTrading:
 
     def test_paper_mode_alone_does_not_block_intraday(self, monkeypatch) -> None:
         """The whole point: credentials present, environment paper, charts on."""
+        import core.config as config_module
         from apps.api.candles import _broker_available
         from apps.api.trade_models import GateStatus
-        from core.config import settings
+        from core.config import Environment, Settings
 
         monkeypatch.setattr(
             "apps.api.trade_gates.credential_gate",
@@ -23,9 +24,16 @@ class TestIntradayNeedsCredentialsNotLiveTrading:
                 name="Broker credentials", ready=True, detail="Groww connected"
             ),
         )
-        # Paper, and deliberately so. Under the old gate this alone was enough
-        # to refuse a one-minute chart.
-        assert not settings.env.is_live
+        # Paper, and constructed rather than assumed. This read `settings` off
+        # the machine and asserted it was not live, so it proved the premise
+        # only while the developer's `.env` happened to agree -- and it began
+        # failing the day that `.env` said live, which is the one configuration
+        # the test has no opinion about. Under the old gate paper mode alone
+        # was enough to refuse a one-minute chart; that is what is pinned here.
+        paper = Settings(env=Environment.PAPER, live_enabled=False)
+        monkeypatch.setattr(config_module, "settings", paper)
+        assert not paper.env.is_live
+
         usable, _reason = _broker_available()
         assert usable is True
 
