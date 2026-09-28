@@ -69,11 +69,22 @@ def live_snapshot(session: str | None = None) -> BookSnapshot:
         broker = broker_for(session)
         funds = broker.funds()
         positions = broker.positions()
-    except (BrokerError, HTTPException, httpx.HTTPError):
-        # The three ways this legitimately fails: the adapter refusing, the
-        # factory reporting no usable credentials, or the network. Anything
-        # else is a defect here and should surface as a 500 rather than be
-        # reported to the operator as an empty account.
+    except (BrokerError, HTTPException, httpx.HTTPError, PermissionError):
+        # The four ways this legitimately fails: the adapter refusing, the
+        # factory reporting no usable credentials, the network, or the plane
+        # guard. Anything else is a defect here and should surface as a 500
+        # rather than be reported to the operator as an empty account.
+        #
+        # `PermissionError` is the §21 guard, and it fires on a path the gate
+        # above has already called ready. Credentials stored through the
+        # console satisfy `credential_gate`, so execution reaches here and
+        # `GrowwBroker.__post_init__` then refuses to construct outside a live
+        # environment. That escaped as a 500, and the console reads a failed
+        # `/vitals` poll as "no account" -- so connecting a broker was the act
+        # that made the bar say NO ACCOUNT, with every figure an em dash and a
+        # staleness that had never been read. Paper genuinely has no live
+        # account to report; saying so is the honest answer, and it is the one
+        # this function already exists to give.
         return no_account()
 
     equity = funds.available + funds.used

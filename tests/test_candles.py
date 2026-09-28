@@ -1,3 +1,6 @@
+import pytest
+
+
 class TestIntradayNeedsCredentialsNotLiveTrading:
     """Reading a candle is not placing an order.
 
@@ -54,3 +57,54 @@ class TestIntradayNeedsCredentialsNotLiveTrading:
         )
         usable, _reason = _broker_available()
         assert usable is True
+
+
+class TestThePlaneGuardIsAConflictNotACrash:
+    """The interval list lights a button the fetch then refuses.
+
+    `_broker_available` passes on credentials alone — deliberately, because
+    reading a candle places no order. The adapter still refuses to construct
+    outside a live environment, so an operator with working keys clicked a lit
+    5m button and got a 500. The request is well formed and the state is not,
+    which is the 409 the no-credentials path already returns.
+    """
+
+    def _papered(self, monkeypatch) -> None:
+        from apps.api.trade_models import GateStatus
+
+        monkeypatch.setattr(
+            "apps.api.trade_gates.credential_gate",
+            lambda session=None: GateStatus(
+                name="Broker credentials", ready=True, detail="Groww connected"
+            ),
+        )
+
+        def refuse(session=None):
+            raise PermissionError(
+                "live trading blocked: env=paper, live_enabled=False. Both must be set (§21)."
+            )
+
+        monkeypatch.setattr("apps.api.trade_account.broker_for", refuse)
+
+    def test_it_is_a_409(self, monkeypatch) -> None:
+        from fastapi import HTTPException
+
+        from apps.api.candles import BY_KEY, _frombroker_for
+
+        self._papered(monkeypatch)
+        with pytest.raises(HTTPException) as caught:
+            _frombroker_for("RELIANCE", "NSE", 1, BY_KEY["5m"])
+        assert caught.value.status_code == 409
+
+    def test_the_detail_names_the_environment(self, monkeypatch) -> None:
+        """The guard's own words. The environment is the thing to change, and
+        an operator told only "unavailable" goes looking for a missing key that
+        is present and readable."""
+        from fastapi import HTTPException
+
+        from apps.api.candles import BY_KEY, _frombroker_for
+
+        self._papered(monkeypatch)
+        with pytest.raises(HTTPException) as caught:
+            _frombroker_for("RELIANCE", "NSE", 1, BY_KEY["5m"])
+        assert "env=paper" in str(caught.value.detail)

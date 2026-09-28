@@ -451,3 +451,66 @@ class TestEveryFeedIsReported:
         from apps.api.main import LAKE_WARN_SECONDS, STALE_WARN_SECONDS
 
         assert LAKE_WARN_SECONDS > STALE_WARN_SECONDS * 10000
+
+
+class TestConnectingABrokerDoesNotBlankTheBar:
+    """The §21 plane guard must not reach the operator as a failed poll.
+
+    `credential_gate` passes on stored credentials alone, so an account that
+    connected a broker through the console gets past the early return in
+    `live_snapshot` — and `GrowwBroker.__post_init__` then raises
+    `PermissionError` because the environment is paper. That is correct; it was
+    not caught. `/vitals` returned 500, the console read the failed poll as no
+    account at all, and the bar showed NO ACCOUNT with every figure an em dash
+    and a staleness it had never read. Connecting a broker was the act that
+    broke the bar.
+    """
+
+    def _connected_but_papered(self, monkeypatch) -> None:
+        """Credentials the gate accepts, behind a plane that refuses."""
+        from apps.api.trade_models import GateStatus
+
+        monkeypatch.setattr(
+            "apps.api.trade_gates.credential_gate",
+            lambda session=None: GateStatus(
+                name="Broker credentials", ready=True, detail="Groww connected"
+            ),
+        )
+
+        def refuse(session=None):
+            raise PermissionError(
+                "live trading blocked: env=paper, live_enabled=False. Both must be set (§21)."
+            )
+
+        monkeypatch.setattr("apps.api.trade_account.broker_for", refuse)
+
+    def test_the_bar_still_answers(self, harness, monkeypatch):
+        """200, not 500. A bar that cannot be fetched is a bar with no state."""
+        client, _, _ = harness
+        self._connected_but_papered(monkeypatch)
+        assert client.get("/vitals").status_code == 200
+
+    def test_it_reports_no_account_rather_than_inventing_one(self, harness, monkeypatch):
+        """Paper has no live account, and every money figure stays null.
+
+        The honest answer, and the one `live_snapshot` already exists to give.
+        Zeros here would report an unfunded, unread account as flat.
+        """
+        client, _, _ = harness
+        self._connected_but_papered(monkeypatch)
+        body = client.get("/vitals").json()
+        assert body["account_connected"] is False
+        assert body["day_pnl"] is None
+        assert body["drawdown"] is None
+        assert body["risk_utilisation"] is None
+
+    def test_staleness_is_still_read(self, harness, monkeypatch):
+        """The lake age has nothing to do with the broker.
+
+        This is what the 500 actually cost: staleness is read from the panel on
+        disk, and losing the whole response took it with it — so the bar could
+        not say how old its data was either.
+        """
+        client, _, _ = harness
+        self._connected_but_papered(monkeypatch)
+        assert client.get("/vitals").json()["staleness_seconds"] is not None

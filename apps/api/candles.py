@@ -202,13 +202,31 @@ def _frombroker_for(
     # The signed-in account's stored keys, where there are any. Without the
     # session this falls back to the environment, so a user who connected a
     # broker through the console would be told to connect one.
-    broker = broker_for(session)
-    rows = broker.candles(  # type: ignore[attr-defined]
-        symbol.upper(),
-        start.strftime("%Y-%m-%d %H:%M:%S"),
-        end.strftime("%Y-%m-%d %H:%M:%S"),
-        interval.minutes,
-    )
+    try:
+        broker = broker_for(session)
+        rows = broker.candles(  # type: ignore[attr-defined]
+            symbol.upper(),
+            start.strftime("%Y-%m-%d %H:%M:%S"),
+            end.strftime("%Y-%m-%d %H:%M:%S"),
+            interval.minutes,
+        )
+    except PermissionError as exc:
+        # The §21 plane guard, fired by the adapter's constructor. The gate
+        # above passes on credentials alone -- deliberately, because reading a
+        # candle places no order -- but the adapter still refuses to exist
+        # outside a live environment, so an operator with working keys got a
+        # 500 from a button the interval list had just lit up.
+        #
+        # 409 for the same reason the no-credentials refusal is a 409: the
+        # request is fine and the state is not. The guard's own words carry
+        # the environment, which is the thing that has to change.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"{interval.label} candles come from the broker, and the broker "
+                f"connection is not available: {exc}"
+            ),
+        ) from exc
 
     return CandleResponse(
         symbol=symbol.upper(),
