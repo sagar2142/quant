@@ -844,14 +844,31 @@ table.grid .down {
   overflow: hidden;
 }
 
+/* The separators are drawn on the blocks, not behind them.
+ *
+ * Everywhere else the 1px gap over a `--border` background is the right
+ * trick: the cells always fill, so the only thing showing through is the
+ * lines. This grid auto-flows a variable number of tiles into however many
+ * columns fit, so the last row is usually short -- nine tiles across six
+ * columns leaves three cells empty. Those cells showed the backdrop, which is
+ * a good deal lighter than a block, so the tail of the row read as a large
+ * pale panel with nothing in it rather than as the end of the content.
+ *
+ * With the page colour behind and an outline on each block, an empty cell is
+ * empty page and the lines are unchanged. `outline` rather than `border`
+ * because it does not take part in layout, so nothing reflows. */
 .research-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(232px, 1fr));
   gap: 1px;
-  background: var(--border);
+  background: var(--bg-base);
   overflow: auto;
   flex: 1 1 auto;
   align-content: start;
+}
+
+.research-grid > .block {
+  outline: 1px solid var(--border);
 }
 
 .block {

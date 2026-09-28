@@ -255,14 +255,24 @@
   overflow: hidden;
 }
 
+/* Same as `.research-grid`: separators on the panels, page colour behind.
+ *
+ * This auto-flows a handful of panels of unequal height into however many
+ * 300px columns fit, so cells are left over -- measured at a fifth of the
+ * grid. Showing the `--border` backdrop there made the leftovers read as
+ * large empty panels rather than as the end of the content. */
 .system-grid {
   align-content: start;
-  background: var(--border);
+  background: var(--bg-base);
   display: grid;
   gap: 1px;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   flex: 1 1 auto;
   overflow: auto;
+}
+
+.system-grid > * {
+  outline: 1px solid var(--border);
 }
 
 .guide {
