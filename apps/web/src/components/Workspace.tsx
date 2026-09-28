@@ -537,6 +537,15 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 symbol={panel.symbol}
                 venue={panel.venue}
                 sessions={panel.sessions}
+                // The pane in the grid took every other part of the panel's
+                // state and not this one, so it fell back to the component's
+                // default of "1d" and every interval button changed a value
+                // nothing read. Picking 1H redrew the same daily candles, and
+                // at a 1D range that is a single bar -- which reads as a chart
+                // that has stopped working rather than one that was never
+                // asked. The popped-out copy below always passed it, so the
+                // same panel behaved differently in its own window.
+                interval={panel.interval ?? "1d"}
                 logScale={panel.logScale}
                 live={panel.live ?? false}
                 height={full === panel.id ? Math.max(320, window.innerHeight - 150) : paneHeight}
