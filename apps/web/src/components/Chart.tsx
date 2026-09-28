@@ -275,7 +275,7 @@ export function Chart({
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
-    if (!canvas || !wrap || candles.length === 0) return;
+    if (!canvas || !wrap) return;
 
     const ratio = window.devicePixelRatio || 1;
     const width = wrap.clientWidth;
@@ -290,6 +290,14 @@ export function Chart({
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, height);
     ctx.font = "10px ui-monospace, monospace";
+
+    // Cleared first, then bail. Returning before the clear left the previous
+    // interval's candles painted on the canvas: a failed fetch empties
+    // `candles` and renders an error, but the pixels underneath it belonged to
+    // the last request that worked. Selecting 5m against a broker that refuses
+    // it redrew nothing and looked exactly like a button that does not work --
+    // the error was on screen and the stale chart was more believable.
+    if (candles.length === 0) return;
 
     const from = Math.max(0, view.from);
     const to = Math.min(candles.length, view.to);

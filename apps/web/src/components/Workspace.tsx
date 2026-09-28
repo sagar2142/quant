@@ -56,6 +56,48 @@ interface IntervalInfo {
   intraday: boolean;
   available: boolean;
   detail: string;
+  /** Snake case: these arrive from the API untouched. */
+  max_span_days: number | null;
+  history_days: number | null;
+}
+
+/**
+ * Why this interval cannot serve that range, or "" when it can.
+ *
+ * The two button rows were independent, so every intraday interval offered
+ * ranges the API refuses outright: 5m caps at 15 days a request, and picking
+ * 1M asked for 21. That came back 422 with a precise explanation nobody saw,
+ * because the chart kept the previous picture on screen -- so a valid-looking
+ * button appeared to do nothing.
+ *
+ * Daily and weekly are unbounded here and return "" for every range.
+ */
+function rangeRefusedBy(interval: IntervalInfo | undefined, sessions: number): string {
+  if (!interval || !interval.intraday) return "";
+  // 0 is "the whole panel", which an intraday window cannot span.
+  if (sessions === 0) {
+    return `${interval.label} is intraday; the full history is not available at this interval.`;
+  }
+  if (interval.max_span_days !== null && sessions > interval.max_span_days) {
+    return `${interval.label} candles are fetched ${interval.max_span_days} days at a time.`;
+  }
+  if (interval.history_days !== null && sessions > interval.history_days) {
+    return `${interval.label} history goes back ${interval.history_days} days.`;
+  }
+  return "";
+}
+
+/**
+ * The longest offered range this interval can actually serve.
+ *
+ * Switching to 5m while 1M was selected would otherwise land straight on a
+ * refusal. Narrowing the window is the answer the operator wanted anyway --
+ * they asked for a finer interval, not for an error.
+ */
+function widestRangeFor(interval: IntervalInfo | undefined, current: number): number {
+  if (!rangeRefusedBy(interval, current)) return current;
+  const usable = RANGES.filter((r) => !rangeRefusedBy(interval, r.sessions)).map((r) => r.sessions);
+  return usable.length > 0 ? Math.max(...usable) : current;
 }
 
 const LAYOUTS: { id: Layout; label: string; columns: number }[] = [
@@ -352,7 +394,12 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                         key={entry.key}
                         type="button"
                         className={(panel.interval ?? "1d") === entry.key ? "on" : ""}
-                        onClick={() => update(panel.id, { interval: entry.key })}
+                        onClick={() =>
+                          update(panel.id, {
+                            interval: entry.key,
+                            sessions: widestRangeFor(entry, panel.sessions),
+                          })
+                        }
                         title={entry.detail}
                       >
                         {entry.label}
@@ -380,16 +427,29 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 </span>
               )}
               <div className="segmented small">
-                {RANGES.map((r) => (
-                  <button
-                    key={r.label}
-                    type="button"
-                    className={panel.sessions === r.sessions ? "on" : ""}
-                    onClick={() => update(panel.id, { sessions: r.sessions })}
-                  >
-                    {r.label}
-                  </button>
-                ))}
+                {RANGES.map((r) => {
+                  const chosen = intervals.find((entry) => entry.key === panel.interval);
+                  const refused = rangeRefusedBy(chosen, r.sessions);
+                  return refused ? (
+                    // Same shape as the interval row above, and for the same
+                    // reason: a `disabled` button takes no mouse events, so a
+                    // tooltip on it is unreachable. The wrapper carries it.
+                    <span key={r.label} className="segmented-off" title={refused}>
+                      <button type="button" disabled tabIndex={-1}>
+                        {r.label}
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      key={r.label}
+                      type="button"
+                      className={panel.sessions === r.sessions ? "on" : ""}
+                      onClick={() => update(panel.id, { sessions: r.sessions })}
+                    >
+                      {r.label}
+                    </button>
+                  );
+                })}
               </div>
               <button
                 type="button"
