@@ -152,36 +152,89 @@ class TestCredentialLoading:
             load_market_data_credentials("nasdaq")
 
 
-class TestBrokerCredentialsRefuseOutsideLive:
-    """Guard 1, at the credential layer."""
+class TestLoadingACredentialIsNotUsingOne:
+    """Guard 1 moved off the credential layer, onto the order path.
 
-    def test_dev_environment_cannot_load_broker_credentials(self, dev_env):
-        """The shipped default refuses. Neither key turned."""
+    Loading refused outside a live environment, and the cost was every read:
+    an operator in paper mode -- the state this system is supposed to sit in --
+    could not see their own balance, positions or intraday candles, because the
+    credential could not be loaded to ask with. None of those place an order.
+
+    What must stay true is that nothing reaches a venue. That is asserted on
+    `submit` and `cancel` below, on every call rather than once at load.
+    """
+
+    @staticmethod
+    def _keys(monkeypatch) -> None:
+        """Kite's three environment values, present and non-empty.
+
+        Needed explicitly now. These tests used to pass without them because
+        `PermissionError` was raised before the lookup ran, so a missing key
+        was never reached -- the assertion proved the guard and said nothing
+        about the credential. With the guard moved, the lookup is what runs,
+        and `MissingCredentialError` is its own separate refusal.
+        """
+        monkeypatch.setenv("KITE_API_KEY", "a-key")
+        monkeypatch.setenv("KITE_API_SECRET", "a-secret")
+        monkeypatch.setenv("KITE_ACCESS_TOKEN", "a-token")
+
+    def test_dev_environment_can_load_broker_credentials(self, dev_env, monkeypatch):
+        """Holding a key is not turning it."""
         assert not dev_env.live_enabled
-        with pytest.raises(PermissionError, match="live trading blocked"):
+        self._keys(monkeypatch)
+        assert load_broker_credentials("kite").broker == "kite"
+
+    def test_a_missing_key_is_still_refused(self, dev_env, monkeypatch):
+        """Opening the plane did not open the credential check."""
+        assert not dev_env.live_enabled
+        monkeypatch.delenv("KITE_API_KEY", raising=False)
+        with pytest.raises(MissingCredentialError, match="KITE_API_KEY"):
             load_broker_credentials("kite")
 
-    def test_live_env_without_explicit_enable_is_refused(self, monkeypatch):
-        """One key turned is not enough — §21 requires both."""
+    def test_loading_does_not_arm_anything(self, monkeypatch):
+        """The permission itself is unchanged: one key turned is still not two."""
         _pin_settings(monkeypatch, Settings(env=Environment.LIVE, live_enabled=False))
+        self._keys(monkeypatch)
+        load_broker_credentials("kite")
         with pytest.raises(PermissionError, match="live_enabled"):
-            load_broker_credentials("kite")
+            Settings(env=Environment.LIVE, live_enabled=False).require_live_permission()
 
-    def test_enabled_flag_alone_is_not_enough(self, monkeypatch):
+    def test_enabled_flag_alone_is_still_not_enough(self, monkeypatch):
         """And the other key alone is not either."""
         _pin_settings(monkeypatch, Settings(env=Environment.DEV, live_enabled=True))
         with pytest.raises(PermissionError):
-            load_broker_credentials("kite")
+            Settings(env=Environment.DEV, live_enabled=True).require_live_permission()
 
 
 class TestKiteBrokerGuards:
-    def test_construction_refused_outside_live(self, dev_env):
-        """Guard 1: a misconfigured process dies at startup, not mid-session."""
+    def test_construction_needs_only_credentials(self, dev_env):
+        """Building the adapter reads; it does not trade.
+
+        The guard moved to `submit` and `cancel`, where it is re-checked on
+        every call -- a stronger claim than one made once at construction,
+        because a long-running process can be reconfigured underneath itself.
+        """
         from trading.execution.kite import KiteBroker
 
         assert not dev_env.live_enabled
+        assert KiteBroker(CREDENTIALS, INSTRUMENTS)
+
+    def test_an_order_is_still_refused_outside_live(self, dev_env):
+        """The property that actually matters: nothing reaches the venue."""
+        from trading.execution.kite import KiteBroker
+
+        assert not dev_env.live_enabled
+        broker = KiteBroker(CREDENTIALS, INSTRUMENTS)
         with pytest.raises(PermissionError, match="live trading blocked"):
-            KiteBroker(CREDENTIALS, INSTRUMENTS)
+            broker.submit(live_order(), Decimal(1000))
+
+    def test_a_cancel_is_still_refused_outside_live(self, dev_env):
+        from trading.execution.kite import KiteBroker
+
+        assert not dev_env.live_enabled
+        broker = KiteBroker(CREDENTIALS, INSTRUMENTS)
+        with pytest.raises(PermissionError, match="live trading blocked"):
+            broker.cancel("230101000000001")
 
     def test_empty_access_token_refused(self, live_env):
         from trading.execution.kite import KiteBroker

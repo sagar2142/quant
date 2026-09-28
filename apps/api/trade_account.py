@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Protocol
 
 from fastapi import HTTPException
 
-from apps.api.trade_gates import account_credentials, require_armed
+from apps.api.trade_gates import account_credentials, require_connected
 from apps.api.trade_models import (
     ExecutedFill,
     FundsResponse,
@@ -27,7 +27,6 @@ from apps.api.trade_models import (
     WorkingOrder,
 )
 from core.config import settings
-from trading.risk.engine import RiskEngine
 
 if TYPE_CHECKING:  # pragma: no cover - types only; the runtime import is local
     from trading.execution.broker import (
@@ -91,7 +90,7 @@ def broker_for(session: str | None = None) -> LiveBroker:
     return KiteBroker(credentials=credentials, instruments={})
 
 
-def working_orders(risk: RiskEngine, session: str | None = None) -> list[WorkingOrder]:
+def working_orders(session: str | None = None) -> list[WorkingOrder]:
     """Today's order book, read from the venue.
 
     Empty is a valid answer only when the broker actually said so. Without
@@ -99,7 +98,7 @@ def working_orders(risk: RiskEngine, session: str | None = None) -> list[Working
     and "I could not ask" look identical on a screen and only one of them means
     you have nothing resting.
     """
-    require_armed(risk)
+    require_connected(session)
     from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     try:
@@ -122,9 +121,9 @@ def working_orders(risk: RiskEngine, session: str | None = None) -> list[Working
     ]
 
 
-def held_positions(risk: RiskEngine, session: str | None = None) -> list[HeldPosition]:
+def held_positions(session: str | None = None) -> list[HeldPosition]:
     """What the broker believes is held — the reconciliation baseline (§9)."""
-    require_armed(risk)
+    require_connected(session)
     from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     try:
@@ -141,9 +140,9 @@ def held_positions(risk: RiskEngine, session: str | None = None) -> list[HeldPos
     ]
 
 
-def account_funds(risk: RiskEngine, session: str | None = None) -> FundsResponse:
+def account_funds(session: str | None = None) -> FundsResponse:
     """The venue's own balance. Never defaulted when it cannot be read."""
-    require_armed(risk)
+    require_connected(session)
     from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     try:
@@ -161,9 +160,9 @@ def account_funds(risk: RiskEngine, session: str | None = None) -> FundsResponse
     )
 
 
-def executed_fills(risk: RiskEngine, session: str | None = None) -> list[ExecutedFill]:
+def executed_fills(session: str | None = None) -> list[ExecutedFill]:
     """Today's executions, as the venue reports them."""
-    require_armed(risk)
+    require_connected(session)
     from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     try:

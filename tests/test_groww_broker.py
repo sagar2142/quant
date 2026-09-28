@@ -90,9 +90,14 @@ def broker(live, handler, credentials_=None, **kwargs):
 
 
 class TestItRefusesToExist:
-    def test_construction_needs_live_permission(self, monkeypatch):
-        """The guard fires at construction, so a misconfigured process dies at
-        startup rather than on its first order."""
+    def test_construction_needs_only_credentials(self, monkeypatch):
+        """Reading is not trading, so building the adapter does not need the plane.
+
+        The guard used to fire here, and the cost was every read: funds,
+        positions, the order book and intraday candles all died constructing
+        this in paper mode, which is the state the system is supposed to be in.
+        The permission moved to `submit` and `cancel`, asserted below.
+        """
         from core.config import settings
         from trading.execution.groww import GrowwBroker
 
@@ -100,8 +105,58 @@ class TestItRefusesToExist:
             raise PermissionError("live trading blocked")
 
         monkeypatch.setattr(type(settings), "require_live_permission", refuse)
-        with pytest.raises(PermissionError):
-            GrowwBroker(credentials=credentials(), instruments=instruments())
+        assert GrowwBroker(credentials=credentials(), instruments=instruments())
+
+    def test_an_order_still_needs_live_permission(self, monkeypatch):
+        """Guard 1, moved rather than removed -- and now checked per order.
+
+        Groww's `submit` had no permission check of its own; it relied entirely
+        on the constructor being unreachable outside a live environment. Moving
+        the guard without adding this would have left the order path open.
+        """
+        from core.config import settings
+        from trading.execution.groww import GrowwBroker
+
+        built = GrowwBroker(credentials=credentials(), instruments=instruments())
+
+        def refuse(self) -> None:
+            raise PermissionError("live trading blocked")
+
+        monkeypatch.setattr(type(settings), "require_live_permission", refuse)
+        with pytest.raises(PermissionError, match="live trading blocked"):
+            built.submit(an_order(), Decimal(500))
+
+    def test_a_cancel_still_needs_live_permission(self, monkeypatch):
+        """Cancelling reaches the venue too."""
+        from core.config import settings
+        from trading.execution.groww import GrowwBroker
+
+        built = GrowwBroker(credentials=credentials(), instruments=instruments())
+
+        def refuse(self) -> None:
+            raise PermissionError("live trading blocked")
+
+        monkeypatch.setattr(type(settings), "require_live_permission", refuse)
+        with pytest.raises(PermissionError, match="live trading blocked"):
+            built.cancel("GRW123")
+
+    def test_a_paper_order_is_refused(self, live):
+        """Guard 2, which Groww never had: a mode mismatch is how a paper order
+        reaches a real venue. Kite has always checked this; Groww did not."""
+        from trading.execution.groww import GrowwBroker
+
+        built = GrowwBroker(credentials=credentials(), instruments=instruments())
+        paper = Order(
+            strategy_id="test",
+            instrument_id=RELIANCE,
+            side=Side.BUY,
+            quantity=Decimal(1),
+            order_type=OrderType.MARKET,
+            mode=TradingMode.PAPER,
+            decision_time=datetime(2026, 9, 1, 10, 0, tzinfo=UTC),
+        )
+        with pytest.raises(BrokerError, match="only LIVE orders"):
+            built.submit(paper, Decimal(500))
 
     def test_neither_a_token_nor_a_secret_is_refused(self, live):
         """A key alone cannot trade: without a secret there is nothing to mint

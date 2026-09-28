@@ -262,22 +262,22 @@ def build_trade_router(risk: RiskEngine) -> APIRouter:
     @router.get("/orders", response_model=list[WorkingOrder], dependencies=[ReadAccess])
     def orders(session: SessionCookie = None) -> list[WorkingOrder]:
         """Today's order book, read from the venue."""
-        return working_orders(risk, session)
+        return working_orders(session)
 
     @router.get("/positions", response_model=list[HeldPosition], dependencies=[ReadAccess])
     def positions(session: SessionCookie = None) -> list[HeldPosition]:
         """What the broker believes is held — the reconciliation baseline (§9)."""
-        return held_positions(risk, session)
+        return held_positions(session)
 
     @router.get("/funds", response_model=FundsResponse, dependencies=[ReadAccess])
     def funds(session: SessionCookie = None) -> FundsResponse:
         """The venue's balance — the denominator every percentage limit uses."""
-        return account_funds(risk, session)
+        return account_funds(session)
 
     @router.get("/fills", response_model=list[ExecutedFill], dependencies=[ReadAccess])
     def fills(session: SessionCookie = None) -> list[ExecutedFill]:
         """Today's executions, as the venue reports them."""
-        return executed_fills(risk, session)
+        return executed_fills(session)
 
     @router.delete("/orders/{broker_order_id}", dependencies=[WriteAccess])
     def cancel(broker_order_id: str, session: SessionCookie = None) -> dict[str, str]:

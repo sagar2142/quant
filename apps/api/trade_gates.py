@@ -34,6 +34,7 @@ __all__ = [
     "credential_gate",
     "live_gates",
     "require_armed",
+    "require_connected",
 ]
 
 
@@ -135,8 +136,46 @@ def live_gates(risk: RiskEngine, session: str | None = None) -> list[GateStatus]
     ]
 
 
+def require_connected(session: str | None = None) -> None:
+    """Refuse unless a broker is connected. For reads, and only reads.
+
+    **Reading is not trading, and the two need different gates.** Order entry
+    goes through `require_armed`, which is the whole set: live environment,
+    live flag, credentials, kill switch clear. Asking the venue what it holds
+    places no order and risks nothing, so the only precondition that bears on
+    it is whether there is a broker to ask.
+
+    Every read here used `require_armed`, so funds, positions, the order book
+    and the day's fills all required the system to be armed for live trading.
+    An operator who had connected a broker and was deliberately in paper mode
+    -- the state this system is supposed to sit in -- could not see their own
+    balance, and the refusal named the environment, which is a setting they
+    should not change to read a number.
+
+    This is the same correction commit 6d3dd00 made for intraday candles, and
+    for the same reason: the first gate to fail was deciding an answer it had
+    no bearing on.
+
+    Raises:
+        HTTPException: 409 when no broker is connected. The gate's own words,
+            which distinguish "no keys stored" from "keys present but empty".
+    """
+    gate = credential_gate(session)
+    if not gate.ready:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "error": "no broker is connected",
+                "blocked_by": [{"gate": gate.name, "detail": gate.detail}],
+            },
+        )
+
+
 def require_armed(risk: RiskEngine, session: str | None = None) -> None:
-    """Refuse unless every gate is open, naming the ones that are not."""
+    """Refuse unless every gate is open, naming the ones that are not.
+
+    For order entry only. Reads use `require_connected`.
+    """
     blocked = [g for g in live_gates(risk, session) if not g.ready]
     if blocked:
         raise HTTPException(

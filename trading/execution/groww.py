@@ -5,6 +5,10 @@ bearer authentication, `POST /order/create`, `POST /order/cancel`,
 `GET /order/list`, `GET /order/detail/{id}`, `GET /positions/user` and
 `GET /holdings/user`.
 
+**Reads are open; orders are not.** Building this needs credentials alone --
+funds, positions, orders and candles place none. `submit` and `cancel` re-check
+`require_live_permission` per call, so §21 stands at the moment of consequence.
+
 **Three things differ from Kite, and each is handled rather than papered over.**
 
 *The access token expires daily at 06:00 IST.* It is minted from an API key and
@@ -119,18 +123,15 @@ class GrowwBroker:
     _token_expires: datetime | None = None
 
     def __post_init__(self) -> None:
-        # Fails at construction, so a misconfigured process dies at startup
-        # rather than on its first order.
-        settings.require_live_permission()
+        # Credentials, not the plane: §21 is enforced in `submit` and `cancel`.
+        # Checked here, it broke every read the moment a broker was connected --
+        # the gate passed on stored keys, then this raised and nobody caught it.
         if not (self.credentials.access_token.is_set or self.credentials.api_secret.is_set):
             raise BrokerError(
                 "Groww needs an API key and secret. The access token is minted from them "
                 "and refreshed automatically."
             )
-        logger.warning(
-            "GrowwBroker constructed — LIVE trading is enabled, budget %s",
-            self.session_notional_budget,
-        )
+        logger.info("GrowwBroker built for reads; orders need §21 arming.")
 
     @property
     def mode(self) -> TradingMode:
@@ -258,6 +259,16 @@ class GrowwBroker:
                 a fabricated id: a caller that believes an order exists when it
                 does not is worse off than one that saw an error.
         """
+        # Guard 1: per order, because configuration can change under a process.
+        settings.require_live_permission()
+
+        # Guard 2: a mode mismatch is how a paper order reaches a real venue.
+        if order.mode is not TradingMode.LIVE:
+            raise BrokerError(
+                f"GrowwBroker refuses a {order.mode.value} order — "
+                "only LIVE orders may reach a real venue"
+            )
+
         notional = abs(order.quantity) * reference_price
         if notional > self.remaining_budget:
             raise BrokerError(
@@ -307,6 +318,7 @@ class GrowwBroker:
 
     def cancel(self, broker_order_id: str) -> None:
         """Cancel a working order."""
+        settings.require_live_permission()
         self._call(
             "POST",
             "/order/cancel",

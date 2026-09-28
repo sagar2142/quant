@@ -3,17 +3,24 @@
 The only code in this system that can move real money, and it is written to be
 hard to invoke by accident.
 
-**Four independent guards, all of which must pass.** They are deliberately
-redundant, because the failure they prevent is unrecoverable:
+**Reads are open; orders are not.** Constructing this adapter needs credentials
+and nothing else, because funds, positions and the order book place no order and
+risk nothing. Everything that can move money is guarded on the way out.
 
-    1. `settings.require_live_permission()` — env=live AND live_enabled=true
-    2. constructor rejects any order whose mode is not LIVE
-    3. `submit` re-checks permission on every single order, not just at startup
-    4. a per-session notional budget, exhausted rather than reset
+**Three independent guards on the order path, all of which must pass.** They are
+deliberately redundant, because the failure they prevent is unrecoverable:
 
-Guard 3 looks redundant against guard 1 and is not: a long-running process can
-have its configuration change underneath it, and the cost of one extra check
-per order is nothing against the cost of one unintended order.
+    1. `settings.require_live_permission()` — env=live AND live_enabled=true,
+       re-checked on every single order rather than once at construction
+    2. `submit` rejects any order whose mode is not LIVE
+    3. a per-session notional budget, exhausted rather than reset
+
+Guard 1 sits on the call rather than the constructor for two reasons. A
+long-running process can have its configuration change underneath it, so a
+startup check is a claim about the past. And checking at construction made the
+adapter unbuildable in paper mode, which took every read down with it — the
+console could not show an operator their own balance without the system being
+armed to trade.
 
 **No `cancel_all`, no `close_all_positions`.** Convenience methods on a live
 adapter are how a typo liquidates a book. Flattening is a runbook procedure
@@ -89,13 +96,15 @@ class KiteBroker:
     _spent: Decimal = field(default=Decimal(0), init=False)
 
     def __post_init__(self) -> None:
-        # Guard 1: fails at construction, so a misconfigured process dies at
-        # startup rather than on its first order.
-        settings.require_live_permission()
+        # Credentials, and not the plane. Constructing this adapter reads --
+        # funds, positions, the order book -- and reading places no order. The
+        # §21 permission is checked inside `submit` and `cancel`, which are the
+        # methods that can move money, and it is checked on every call.
         if not self.credentials.access_token.is_set:
             raise BrokerError("Kite access token is empty; complete the daily login flow")
-        logger.warning(
-            "KiteBroker constructed — LIVE trading is enabled, budget %s",
+        logger.info(
+            "KiteBroker constructed for reads; orders still require env=live and "
+            "live_enabled (§21). Budget %s.",
             self.session_notional_budget,
         )
 

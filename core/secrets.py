@@ -159,16 +159,22 @@ def load_market_data_credentials(provider: str = "alpaca") -> MarketDataCredenti
 
 
 def load_broker_credentials(broker: str = "kite") -> BrokerCredentials:
-    """Load credentials that can place real orders.
+    """Load a broker's credentials from the environment.
+
+    **Holding a credential is not using one.** This refused outside a live
+    environment, which meant the console could not read an operator's own
+    balance, positions or intraday candles while in paper mode -- the state the
+    system is supposed to sit in. None of those place an order.
+
+    The §21 two-key permission now sits on `submit` and `cancel` in the broker
+    adapters, re-checked on every call rather than once at load time. That is a
+    stronger guarantee, not a weaker one: a long-running process can have its
+    configuration change underneath it, so a check at startup is a claim about
+    the past.
 
     Raises:
-        PermissionError: unless the environment is LIVE *and* live trading was
-            explicitly enabled. Both, not either — checked here at load time so
-            a misconfigured process dies at startup rather than mid-session.
         MissingCredentialError: if a required value is absent.
     """
-    settings.require_live_permission()
-
     if broker == "kite":
         return BrokerCredentials(
             broker=broker,
