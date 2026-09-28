@@ -13,6 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
+from apps.api.panel_source import latest_quote
 from apps.api.trade import BUY_COST_RATE, SELL_COST_RATE, estimated_costs, live_gates
 from trading.risk.engine import RiskEngine
 
@@ -24,13 +25,33 @@ def client() -> TestClient:
     return TestClient(create_app())
 
 
+def reference_price(symbol: str = "RELIANCE") -> str:
+    """The panel's own last close for the test symbol.
+
+    This was the literal "1287" while `price_band` measures the distance from
+    whatever the lake holds, so the suite's verdict depended on the market. It
+    stayed green until an ingest moved RELIANCE more than five percent away
+    from that number, and then two tests asserting an order is *allowed* began
+    failing on `price_band` -- a fact about the session, not about the code
+    under test.
+
+    Reading the same panel the endpoint reads makes the distance zero by
+    construction, so these tests exercise the limit they name. The ones that
+    assert a refusal override whatever they are testing and are unaffected.
+    """
+    quote = latest_quote(symbol)
+    # No panel, no price. The endpoint 404s in that case and the tests that
+    # care assert exactly that, so a placeholder here would only hide it.
+    return "1287" if quote is None else str(quote["last_close"])
+
+
 def order(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
         "symbol": "RELIANCE",
         "side": "BUY",
         "quantity": "10",
         "order_type": "MARKET",
-        "reference_price": "1287",
+        "reference_price": reference_price(),
         "equity": "1000000",
     }
     body.update(overrides)
