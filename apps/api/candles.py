@@ -21,13 +21,12 @@ more returns an error, so this refuses first, naming the limit it hit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
 from apps.api.auth import ReadAccess
-from apps.api.sessions import SessionCookie
 from core.clock import utc_now
 
 __all__ = ["INTERVALS", "build_candles_router"]
@@ -50,11 +49,10 @@ class Interval:
 
 #: Intervals offered, in the order a chart should show them.
 INTERVALS: tuple[Interval, ...] = (
-    Interval("1m", "1m", 1, 7, 90, False),
-    Interval("5m", "5m", 5, 15, 90, False),
-    Interval("10m", "10m", 10, 30, 90, False),
-    Interval("1h", "1H", 60, 150, 90, False),
-    Interval("4h", "4H", 240, 365, 90, False),
+    Interval("1m", "1m", 1, 7, 7, False),
+    Interval("5m", "5m", 5, 60, 60, False),
+    Interval("15m", "15m", 15, 60, 60, False),
+    Interval("1h", "1H", 60, 60, 60, False),
     Interval("1d", "1D", 1440, None, None, True),
     Interval("1w", "1W", 10080, None, None, True),
 )
@@ -86,31 +84,25 @@ class CandleResponse(BaseModel):
     volume: list[float]
 
 
-def _broker_available(session: str | None = None) -> tuple[bool, str]:
-    """Whether intraday can be fetched at all, and why not when it cannot.
+def _intraday_available(interval: Interval) -> tuple[bool, str]:
+    """Whether intraday can be fetched, and why not when it cannot.
 
-    **Credentials, not the live-trading gate.** This asked `live_gates`, which
-    is the set standing between a click and the exchange: live environment,
-    live flag enabled, credentials, kill switch clear. Intraday candles are
-    market data — reading them places no order and risks nothing — so three of
-    those four had no bearing on it, and the first one to fail decided the
-    answer.
+    **Nothing to do with the broker any more.** This asked `live_gates` first
+    -- live environment, live flag, credentials, kill switch -- so charting a
+    one-minute bar required the system to be armed for real trading, and the
+    reason it gave pointed at a setting the operator should not change. It
+    then asked `credential_gate`, which was right while Groww was the source
+    and wrong the moment it stopped being one.
 
-    The effect was that charting a one-minute bar required the system to be
-    armed for live trading, and the reason it gave was "(Environment)": paper
-    mode, which is the correct and intended state. An operator with working
-    broker credentials could not open an intraday chart, and the explanation
-    pointed at a setting they should not change.
+    Candles now come from Yahoo, which wants no credentials, no account and no
+    plane. So the only question left is whether the source publishes this
+    interval, and the answer does not depend on who is asking.
     """
-    from apps.api.trade_gates import credential_gate  # noqa: PLC0415 - avoids a cycle
+    from data.feeds.yahoo_candles import YAHOO_INTERVALS  # noqa: PLC0415 - avoids a cycle
 
-    gate = credential_gate(session)
-    if gate.ready:
+    if interval.key in YAHOO_INTERVALS:
         return True, "available"
-    # The gate's own words. It knows whether the account has no keys, or has
-    # keys that are present but empty -- a distinction that matters at 08:59
-    # when the daily login has not been done.
-    return False, gate.detail
+    return False, f"{interval.label} is not published by the candle source"
 
 
 def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
@@ -161,21 +153,24 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     )
 
 
-def _frombroker_for(
+def _from_yahoo(
     symbol: str,
     venue: str,
     sessions: int,
     interval: Interval,
-    session: str | None = None,
 ) -> CandleResponse:
-    """Intraday, from the broker."""
-    usable, reason = _broker_available(session)
+    """Intraday, from Yahoo.
+
+    Takes no session, because it needs no account. Everything that moves money
+    still goes to Groww; this is the one read it does not sell.
+    """
+    usable, reason = _intraday_available(interval)
     if not usable:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{interval.label} candles are intraday, and the stored panel holds daily "
-                f"bars only. They come from the broker: {reason}."
+                f"{interval.label} candles are intraday and the stored panel holds daily "
+                f"bars only: {reason}."
             ),
         )
 
@@ -194,56 +189,36 @@ def _frombroker_for(
             detail=f"{interval.label} history goes back {interval.history_days} days.",
         )
 
-    end = utc_now()
-    start = end - timedelta(days=span_days)
+    from data.feeds.yahoo_candles import CandleFetchError, fetch_candles  # noqa: PLC0415
 
-    from apps.api.trade_account import broker_for  # noqa: PLC0415
-    from trading.execution.broker import BrokerError  # noqa: PLC0415
-
-    # The signed-in account's stored keys, where there are any. Without the
-    # session this falls back to the environment, so a user who connected a
-    # broker through the console would be told to connect one.
     try:
-        broker = broker_for(session)
-        rows = broker.candles(  # type: ignore[attr-defined]
-            symbol.upper(),
-            start.strftime("%Y-%m-%d %H:%M:%S"),
-            end.strftime("%Y-%m-%d %H:%M:%S"),
-            interval.minutes,
-        )
-    except BrokerError as exc:
-        # The venue refused, which is not this server failing. Groww answers 403
-        # here when the key has no historical-data entitlement -- a real and
-        # common state, and one an operator fixes on their broker account, not
-        # in this code. As "Internal Server Error" it named nothing and looked
-        # like a defect; 502 with the venue's own words says who refused.
+        candles = fetch_candles(symbol, interval.key, span_days, venue)
+    except CandleFetchError as exc:
+        # The source could not answer. 502 because this server is fine and the
+        # one upstream of it is not -- and the message carries its words, so an
+        # operator is told who refused rather than left with a bare failure.
         raise HTTPException(
             status_code=502,
-            detail=f"{interval.label} candles come from the broker, which refused: {exc}",
+            detail=f"{interval.label} candles come from Yahoo, which could not answer: {exc}",
         ) from exc
-    except PermissionError as exc:
-        # The §21 plane guard, fired by the adapter's constructor. The gate
-        # above passes on credentials alone -- deliberately, because reading a
-        # candle places no order -- but the adapter still refuses to exist
-        # outside a live environment, so an operator with working keys got a
-        # 500 from a button the interval list had just lit up.
-        #
-        # 409 for the same reason the no-credentials refusal is a 409: the
-        # request is fine and the state is not. The guard's own words carry
-        # the environment, which is the thing that has to change.
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"{interval.label} candles come from the broker, and the broker "
-                f"connection is not available: {exc}"
-            ),
-        ) from exc
+
+    rows = list(
+        zip(
+            candles.timestamps,
+            candles.open,
+            candles.high,
+            candles.low,
+            candles.close,
+            candles.volume,
+            strict=True,
+        )
+    )
 
     return CandleResponse(
         symbol=symbol.upper(),
         venue=venue.upper(),
         interval=interval.key,
-        source="broker",
+        source="yahoo",
         dates=[datetime.fromtimestamp(row[0], tz=utc_now().tzinfo).isoformat() for row in rows],
         open=[row[1] for row in rows],
         high=[row[2] for row in rows],
@@ -258,16 +233,21 @@ def build_candles_router() -> APIRouter:
     router = APIRouter(tags=["analytics"])
 
     @router.get("/intervals", response_model=list[IntervalInfo], dependencies=[ReadAccess])
-    def intervals(session: SessionCookie = None) -> list[IntervalInfo]:
+    def intervals() -> list[IntervalInfo]:
         """Which candle sizes exist, and which are usable right now.
 
-        Reported rather than assumed by the console: intraday depends on a
-        broker connection, and a chart offering a 1-minute button that silently
-        returns nothing is worse than one that says why it is unavailable.
+        Reported rather than assumed by the console: a chart offering a button
+        that silently returns nothing is worse than one that says why it is
+        unavailable.
+
+        No session argument any more. This depended on the signed-in account
+        while intraday came from the broker, and the answer is now the same for
+        everyone -- Yahoo asks for no credentials.
         """
-        usable, reason = _broker_available(session)
-        return [
-            IntervalInfo(
+
+        def described(interval: Interval) -> IntervalInfo:
+            usable, reason = _intraday_available(interval)
+            return IntervalInfo(
                 key=interval.key,
                 label=interval.label,
                 minutes=interval.minutes,
@@ -281,8 +261,8 @@ def build_candles_router() -> APIRouter:
                     else (f"{interval.history_days} days of history" if usable else reason)
                 ),
             )
-            for interval in INTERVALS
-        ]
+
+        return [described(interval) for interval in INTERVALS]
 
     @router.get(
         "/security/{symbol}/candles", response_model=CandleResponse, dependencies=[ReadAccess]
@@ -292,7 +272,6 @@ def build_candles_router() -> APIRouter:
         interval: str = Query("1d"),
         sessions: int = Query(0, ge=0),
         venue: str = Query("NSE"),
-        session: SessionCookie = None,
     ) -> CandleResponse:
         """Candles for one security at one interval."""
         chosen = BY_KEY.get(interval.lower())
@@ -304,6 +283,6 @@ def build_candles_router() -> APIRouter:
 
         if chosen.from_panel:
             return _from_panel(symbol, venue, sessions, chosen)
-        return _frombroker_for(symbol, venue, sessions, chosen, session)
+        return _from_yahoo(symbol, venue, sessions, chosen)
 
     return router
