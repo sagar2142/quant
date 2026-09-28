@@ -514,3 +514,97 @@ class TestConnectingABrokerDoesNotBlankTheBar:
         client, _, _ = harness
         self._connected_but_papered(monkeypatch)
         assert client.get("/vitals").json()["staleness_seconds"] is not None
+
+
+class TestTheBarSaysWhetherTheMarketIsOpen:
+    """A stopped feed and a closed market look identical on a bar that reports
+    only staleness, and they call for opposite responses: one is a thing to
+    fix, the other a thing to wait for. The bar could say nothing about the
+    second.
+    """
+
+    def _at(self, local: str):
+        """A UTC instant from an IST wall-clock string."""
+        from datetime import datetime
+
+        from core.calendars import IST
+        from core.clock import UTC
+
+        return datetime.fromisoformat(local).replace(tzinfo=IST).astimezone(UTC)
+
+    def test_mid_session_is_open(self):
+        from apps.api.market_phase import market_phase
+
+        # Tuesday 2026-09-29, 11:00 IST.
+        found = market_phase(self._at("2026-09-29T11:00"))
+        assert found.phase == "open"
+        assert found.closes_at is not None
+        # Never both: a countdown must not run against a passed boundary.
+        assert found.next_open is None
+
+    def test_the_pre_open_call_is_its_own_phase(self):
+        """09:00-09:15 is order entry and price discovery. A bar that jumps
+        CLOSED -> OPEN at 09:15 says there is no time to act when there was."""
+        from apps.api.market_phase import market_phase
+
+        assert market_phase(self._at("2026-09-29T09:05")).phase == "pre_open"
+        assert market_phase(self._at("2026-09-29T09:14")).phase == "pre_open"
+        assert market_phase(self._at("2026-09-29T09:16")).phase == "open"
+
+    def test_the_close_is_exclusive(self):
+        from apps.api.market_phase import market_phase
+
+        assert market_phase(self._at("2026-09-29T15:29")).phase == "open"
+        assert market_phase(self._at("2026-09-29T15:30")).phase == "closed"
+
+    def test_after_the_close_the_next_open_is_not_today(self):
+        """The boundary that has already gone is never the one counted to."""
+        from apps.api.market_phase import market_phase
+
+        found = market_phase(self._at("2026-09-29T16:00"))
+        assert found.phase == "closed"
+        assert found.next_open is not None
+        assert found.next_open > self._at("2026-09-29T16:00")
+        assert found.closes_at is None
+
+    def test_a_weekend_is_closed_and_points_at_monday(self):
+        from apps.api.market_phase import market_phase
+        from core.calendars import IST
+
+        # Saturday 2026-10-03; the next session is Monday the 5th.
+        found = market_phase(self._at("2026-10-03T11:00"))
+        assert found.phase == "closed"
+        assert found.next_open is not None
+        monday = found.next_open.astimezone(IST)
+        assert monday.date().isoformat() == "2026-10-05"
+        assert (monday.hour, monday.minute) == (9, 15)
+
+    def test_a_declared_holiday_closes_the_day(self):
+        """The mechanism works; nothing in this system supplies a list yet."""
+        from datetime import date
+
+        from apps.api.market_phase import market_phase
+        from core.calendars import nse_equity_calendar
+
+        shut = nse_equity_calendar(holidays=[date(2026, 9, 29)])
+        found = market_phase(self._at("2026-09-29T11:00"), calendar=shut)
+        assert found.phase == "closed"
+        assert found.holidays_known is True
+
+    def test_it_admits_when_no_holiday_list_is_configured(self):
+        """The honest part. Without a declared list a holiday reads as a
+        scheduled session, and the console prints the caveat rather than
+        implying the exchange was consulted."""
+        from apps.api.market_phase import market_phase
+
+        assert market_phase(self._at("2026-09-29T11:00")).holidays_known is False
+
+    def test_the_endpoint_carries_it(self, harness):
+        from apps.api.market_phase import market_phase
+
+        client, _, _ = harness
+        body = client.get("/vitals").json()
+        assert body["market_phase"] in {"open", "pre_open", "closed"}
+        assert body["market_phase"] == market_phase().phase
+        assert body["market_holidays_known"] is False
+        assert body["broker"]

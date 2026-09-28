@@ -1120,3 +1120,24 @@ tbody tr:hover {
   border-style: dashed;
   color: var(--text-tertiary);
 }
+
+/* ── broker and market chips (§12.7) ────────────────────────────────────────
+ *
+ * Three facts the bar used to blur into one slot: which book orders go to
+ * (.plane), whether there is a broker to ask (.broker), and whether the
+ * exchange is open (.market). They get separate chips so none can mask
+ * another — "connected" is not "armed", and neither is "open".
+ *
+ * Deliberately quieter than .plane. The plane badge is the one that carries
+ * the money warning, and two more loud chips beside it would dilute it. */
+.vitals .broker,
+.vitals .market {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  cursor: help;
+}

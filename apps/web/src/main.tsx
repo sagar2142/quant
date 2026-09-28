@@ -52,6 +52,11 @@ const EMPTY: ConsoleState = {
     // Nothing has been read before the first poll, which is exactly what
     // "no account" means.
     accountConnected: false,
+    broker: "",
+    marketPhase: "closed" as const,
+    marketClosesAt: null,
+    marketNextOpen: null,
+    marketHolidaysKnown: false,
     stalenessSeconds: null,
     dayPnl: null,
     dayPnlPct: null,
@@ -192,6 +197,16 @@ function Console() {
             feeds: vitals.feeds,
             stalenessSeconds: nullable(vitals.staleness_seconds),
             accountConnected: Boolean(vitals.account_connected),
+            broker: String(vitals.broker ?? ""),
+            // The phase decides a colour and a label, so an unknown value
+            // must fall to the quiet one rather than render as open.
+            marketPhase:
+              vitals.market_phase === "open" || vitals.market_phase === "pre_open"
+                ? vitals.market_phase
+                : ("closed" as const),
+            marketClosesAt: vitals.market_closes_at ?? null,
+            marketNextOpen: vitals.market_next_open ?? null,
+            marketHolidaysKnown: Boolean(vitals.market_holidays_known),
             dayPnl: nullable(vitals.day_pnl),
             dayPnlPct: nullable(vitals.day_pnl_pct),
             drawdown: nullable(vitals.drawdown),

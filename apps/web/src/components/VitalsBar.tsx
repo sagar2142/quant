@@ -44,6 +44,63 @@ export interface Vitals {
   ladderRungs: number[];
   riskUtilisation: number | null;
   killEngaged: boolean;
+  /** Which broker the stored credentials are for, e.g. "groww". */
+  broker: string;
+  /**
+   * Scheduled NSE session state. A stopped feed and a closed market look
+   * identical on a bar that reports only staleness, and they call for
+   * opposite responses -- one is a thing to fix, the other a thing to wait
+   * for.
+   */
+  marketPhase: "open" | "pre_open" | "closed";
+  /** ISO, set only while open. */
+  marketClosesAt: string | null;
+  /** ISO, set only while not open. */
+  marketNextOpen: string | null;
+  /**
+   * False while no declared holiday list exists, which is the case today.
+   * The chip says so: an exchange holiday reads as a scheduled session, and
+   * a confident wrong answer is worse than a named gap.
+   */
+  marketHolidaysKnown: boolean;
+}
+
+/** "4h 12m", "12m", "45s" — the coarsest unit that still says something. */
+function formatCountdown(iso: string | null): string {
+  if (iso === null) return "";
+  const seconds = (new Date(iso).getTime() - Date.now()) / 1000;
+  if (!Number.isFinite(seconds) || seconds <= 0) return "";
+  const hours = Math.floor(seconds / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (hours > 0) return `${hours}h ${minutes}m`;
+  if (minutes > 0) return `${minutes}m`;
+  return `${Math.floor(seconds)}s`;
+}
+
+/** "Mon 09:15" in the viewer's own zone, since that is the clock they read. */
+function formatWhen(iso: string | null): string {
+  if (iso === null) return "";
+  const when = new Date(iso);
+  const day = when.toLocaleDateString(undefined, { weekday: "short" });
+  const clock = when.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const sameDay = when.toDateString() === new Date().toDateString();
+  return sameDay ? clock : `${day} ${clock}`;
+}
+
+function marketLabel(vitals: Vitals): string {
+  if (vitals.marketPhase === "open") {
+    const left = formatCountdown(vitals.marketClosesAt);
+    return left ? `OPEN · ${left} to close` : "OPEN";
+  }
+  if (vitals.marketPhase === "pre_open") {
+    const left = formatCountdown(vitals.marketNextOpen);
+    return left ? `PRE-OPEN · ${left}` : "PRE-OPEN";
+  }
+  const next = formatWhen(vitals.marketNextOpen);
+  return next ? `CLOSED · opens ${next}` : "CLOSED";
 }
 
 /**
@@ -221,6 +278,50 @@ export function VitalsBar({
 
       <span className={`stale ${stalenessClass(vitals.stalenessSeconds)}`}>
         stale {formatStaleness(vitals.stalenessSeconds)}
+      </span>
+
+      <span className="divider" aria-hidden="true" />
+
+      {/* Is there a broker to ask. Separate from the plane badge on purpose:
+          "a socket is open" and "orders reach an exchange" are different
+          facts, and the badge beside this one is the only thing that should
+          ever say LIVE. */}
+      <span
+        className={`broker ${vitals.accountConnected ? "text-profit" : "text-secondary"}`}
+        title={
+          vitals.accountConnected
+            ? `${vitals.broker} credentials resolve; account reads are live.`
+            : "No broker connected. Store an API key in Account settings."
+        }
+      >
+        <span className="dot" aria-hidden="true">
+          {vitals.accountConnected ? "●" : "○"}
+        </span>
+        {vitals.broker ? vitals.broker.toUpperCase() : "NO BROKER"}
+      </span>
+
+      {/* Whether the exchange is open. Without it, "nothing is moving" reads
+          as a broken feed at 16:00 on a Friday. */}
+      <span
+        className={`market ${
+          vitals.marketPhase === "open"
+            ? "text-profit"
+            : vitals.marketPhase === "pre_open"
+              ? "text-warn"
+              : "text-secondary"
+        }`}
+        title={
+          "Scheduled NSE session, 09:15-15:30 IST (pre-open from 09:00)." +
+          (vitals.marketHolidaysKnown
+            ? ""
+            : " No exchange holiday list is configured, so a holiday shows as a scheduled session.")
+        }
+      >
+        <span className="dot" aria-hidden="true">
+          {vitals.marketPhase === "open" ? "●" : "○"}
+        </span>
+        {marketLabel(vitals)}
+        {vitals.marketHolidaysKnown ? "" : "*"}
       </span>
 
       <span className="divider" aria-hidden="true" />

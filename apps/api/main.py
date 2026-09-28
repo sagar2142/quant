@@ -38,6 +38,7 @@ from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
 from apps.api.lab import build_lab_router
 from apps.api.lifespan import warm_backends
+from apps.api.market_phase import market_phase
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
 from apps.api.paper_book import build_paper_router
@@ -188,6 +189,16 @@ class VitalsResponse(BaseModel):
     #: than showing a flat book that was never traded.
     book_present: bool = False
     cycles: int = 0
+    #: Named, so the console says which broker rather than "connected".
+    broker: str = ""
+    #: A stopped feed and a closed market look identical on a bar reporting
+    #: only staleness, and they call for opposite responses. See
+    #: `apps.api.market_phase` for the scheduled-vs-observed caveat.
+    market_phase: str = "closed"
+    #: One or the other, never both: no countdown against a passed boundary.
+    market_closes_at: datetime | None = None
+    market_next_open: datetime | None = None
+    market_holidays_known: bool = False
 
 
 class KillRequest(BaseModel):
@@ -320,8 +331,14 @@ def create_app(
         bse_age = _lake_staleness("BSE")
         derivatives_age = _derivatives_staleness()
 
+        session_now = market_phase()
         return VitalsResponse(
             account_connected=snapshot.present,
+            broker=settings.broker,
+            market_phase=session_now.phase,
+            market_closes_at=session_now.closes_at,
+            market_next_open=session_now.next_open,
+            market_holidays_known=session_now.holidays_known,
             feeds=[
                 FeedStatus(
                     name="nse",
