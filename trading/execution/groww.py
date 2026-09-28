@@ -39,7 +39,6 @@ from decimal import Decimal
 
 import httpx
 
-from core.clock import utc_now
 from core.config import settings
 from core.instruments import Instrument, InstrumentId
 from core.orders import OrderType, Side
@@ -51,7 +50,7 @@ from trading.execution.broker import (
     BrokerOrder,
     BrokerPosition,
 )
-from trading.execution.groww_auth import GrowwAuthError, mint_access_token
+from trading.execution.groww_auth import GrowwAuthError, cached_access_token
 from trading.execution.groww_rows import (
     parse_candles,
     parse_funds,
@@ -151,24 +150,23 @@ class GrowwBroker:
         if self.credentials.access_token.is_set and not force:
             return str(self.credentials.access_token.reveal())
 
-        fresh = self._token and self._token_expires and utc_now() < self._token_expires
-        if fresh and not force:
-            return self._token
-
         if not self.credentials.api_secret.is_set:
             raise BrokerError("Groww API secret is not set, so an access token cannot be minted.")
+        # Process-wide, not per instance. `broker_for` builds an adapter per
+        # request, so instance state lives one request and the 150-mint daily
+        # budget went in minutes once reads stopped needing a live environment.
         try:
-            minted = mint_access_token(
+            minted = cached_access_token(
                 self.credentials.api_key.reveal(),
                 self.credentials.api_secret.reveal(),
                 client=self.client,
+                force=force,
             )
         except GrowwAuthError as exc:
             raise BrokerError(str(exc)) from exc
 
         self._token = minted.token
         self._token_expires = minted.expires_at
-        logger.warning("Groww access token minted, valid until %s", minted.expires_at)
         return self._token
 
     def _headers(self, token: str | None = None) -> dict[str, str]:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
+from typing import ClassVar
 
 import httpx
 import pytest
@@ -350,3 +351,111 @@ class TestResponseShapes:
 
         with pytest.raises(BrokerError, match="non-JSON"):
             broker(live, handler).orders()
+
+
+class TestTheMintBudgetSurvivesAPerRequestBroker:
+    """150 mints a day, shared by everything holding the key.
+
+    The token was cached on the instance, and `broker_for` builds an adapter
+    per request -- deliberately, so a session notional budget cannot be spent
+    across unrelated requests. So the cache lived exactly one request. Once
+    reads stopped needing a live environment, the console's one-second `/vitals`
+    poll reached this path: 150 mints in two and a half minutes, then a locked
+    out account for the rest of the day, during market hours.
+    """
+
+    def _counting_mint(self, monkeypatch) -> list[int]:
+        """Count mints and hand back a token that is fresh for an hour."""
+        from datetime import timedelta
+
+        from core.clock import utc_now
+        from trading.execution import groww_auth
+
+        groww_auth.forget_cached_tokens()
+        calls: list[int] = []
+
+        def fake(api_key, secret, client=None):
+            calls.append(1)
+            return groww_auth.MintedToken(
+                token=f"minted-{len(calls)}", expires_at=utc_now() + timedelta(hours=1)
+            )
+
+        monkeypatch.setattr(groww_auth, "mint_access_token", fake)
+        return calls
+
+    def test_separate_brokers_share_one_token(self, live, monkeypatch):
+        """The property that matters: a per-request adapter is not a per-request mint."""
+        from trading.execution.groww import GrowwBroker
+
+        calls = self._counting_mint(monkeypatch)
+        for _ in range(25):
+            built = GrowwBroker(credentials=credentials(token=""), instruments=instruments())
+            assert built._access_token() == "minted-1"
+        assert len(calls) == 1
+
+    def test_a_forced_remint_still_mints(self, live, monkeypatch):
+        """The 401 retry must be able to replace the token it just failed with."""
+        from trading.execution.groww import GrowwBroker
+
+        calls = self._counting_mint(monkeypatch)
+        built = GrowwBroker(credentials=credentials(token=""), instruments=instruments())
+        assert built._access_token() == "minted-1"
+        assert built._access_token(force=True) == "minted-2"
+        assert len(calls) == 2
+
+    def test_an_explicit_token_is_never_minted_over(self, live, monkeypatch):
+        """Someone who set a token out of band chose that credential."""
+        from trading.execution.groww import GrowwBroker
+
+        calls = self._counting_mint(monkeypatch)
+        built = GrowwBroker(credentials=credentials(token="chosen"), instruments=instruments())
+        assert built._access_token() == "chosen"
+        assert not calls
+
+
+class TestFundsReadTheFieldsGrowwActuallySends:
+    """Every funds read raised, so the bar reported no account.
+
+    `parse_funds` looked for `net_available_margin` and `available_margin`.
+    A live `/margins/detail/user` returns neither: the equity block holds
+    `cnc_balance_available`, `cnc_margin_used`, `mis_balance_available`,
+    `mis_margin_used` and `net_equity_margin_used`.
+    """
+
+    #: The shape of a real response, trimmed to the equity block.
+    LIVE: ClassVar[dict] = {
+        "status": "SUCCESS",
+        "payload": {
+            "clear_cash": 0.0,
+            "equity_margin_details": {
+                "net_equity_margin_used": 120.0,
+                "cnc_margin_used": 100.0,
+                "mis_margin_used": 20.0,
+                "cnc_balance_available": 4500.0,
+                "mis_balance_available": 900.0,
+            },
+        },
+    }
+
+    def test_it_reads_the_cnc_balance(self):
+        """CNC, because CNC is what this system trades -- delivery, never MIS."""
+        from trading.execution.groww_rows import parse_funds
+
+        funds = parse_funds(self.LIVE)
+        assert funds.available == Decimal("4500.0")
+        assert funds.used == Decimal("100.0")
+
+    def test_a_zero_balance_is_an_answer_not_a_failure(self):
+        """An unfunded account reports zero. That is Groww's answer, not a miss."""
+        from trading.execution.groww_rows import parse_funds
+
+        body = {"payload": {"equity_margin_details": {"cnc_balance_available": 0.0}}}
+        assert parse_funds(body).available == Decimal(0)
+
+    def test_an_unrecognised_shape_still_raises(self):
+        """Absent is not zero. A limit sized against an invented balance either
+        blocks everything or trades real money on a guess."""
+        from trading.execution.groww_rows import parse_funds
+
+        with pytest.raises(BrokerError, match="no available margin"):
+            parse_funds({"payload": {"equity_margin_details": {"something_else": 1.0}}})

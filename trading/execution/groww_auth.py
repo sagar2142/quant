@@ -28,6 +28,7 @@ market hours.
 from __future__ import annotations
 
 import hashlib
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -37,7 +38,13 @@ import httpx
 
 from core.clock import UTC, utc_now
 
-__all__ = ["MintedToken", "groww_expiry", "mint_access_token"]
+__all__ = [
+    "MintedToken",
+    "cached_access_token",
+    "forget_cached_tokens",
+    "groww_expiry",
+    "mint_access_token",
+]
 
 TOKEN_URL = "https://api.groww.in/v1/token/api/access"  # noqa: S105 - a URL, not a secret
 REQUEST_TIMEOUT_SECONDS = 15.0
@@ -148,3 +155,51 @@ def mint_access_token(api_key: str, secret: str, client: httpx.Client | None = N
         raise GrowwAuthError("Groww returned an empty token")
 
     return MintedToken(token=token, expires_at=groww_expiry())
+
+
+#: Minted tokens, by key, for the life of the process.
+#:
+#: **The budget is 150 mints per 24 hours and it is shared by everything using
+#: the key.** Caching on the broker instance was not enough: `broker_for`
+#: constructs an adapter per request -- deliberately, so a session notional
+#: budget cannot be spent across unrelated requests -- so instance state lives
+#: exactly one request and every request minted again. The console polls
+#: `/vitals` once a second, which is 150 mints in two and a half minutes and
+#: then a locked-out account for the rest of the day, during market hours.
+#:
+#: Keyed by a digest rather than the key itself, so a dictionary repr in a
+#: traceback cannot print a credential.
+_TOKENS: dict[str, MintedToken] = {}
+
+#: Sync endpoints run in a threadpool, so two requests can miss the cache at
+#: once. The lock makes that one mint rather than two.
+_LOCK = threading.Lock()
+
+
+def forget_cached_tokens() -> None:
+    """Drop every cached token. For tests, and for a deliberate re-mint."""
+    with _LOCK:
+        _TOKENS.clear()
+
+
+def cached_access_token(
+    api_key: str, secret: str, client: httpx.Client | None = None, force: bool = False
+) -> MintedToken:
+    """A live token for this key, minting one only when there is no fresh one.
+
+    Shared across broker instances, which is the whole point: a token is a
+    property of the credential, not of the object that happens to hold it.
+
+    Args:
+        force: Mint even if a cached token looks fresh. For the 401 retry,
+            where the cached token is the thing that just failed.
+    """
+    fingerprint = hashlib.sha256(api_key.strip().encode()).hexdigest()
+    with _LOCK:
+        if not force:
+            held = _TOKENS.get(fingerprint)
+            if held is not None and utc_now() < held.expires_at:
+                return held
+        minted = mint_access_token(api_key, secret, client=client)
+        _TOKENS[fingerprint] = minted
+        return minted

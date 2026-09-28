@@ -160,6 +160,15 @@ def parse_orders(rows: list[dict[str, object]], exchange: str) -> list[BrokerOrd
     ]
 
 
+def _first(block: dict[str, object], *names: str) -> object | None:
+    """The first name present with a value. Absent and null are both a miss."""
+    for name in names:
+        found = block.get(name)
+        if found is not None:
+            return found
+    return None
+
+
 def parse_funds(body: dict[str, object]) -> BrokerFunds:
     """Available margin out of `/margins/detail/user`.
 
@@ -175,8 +184,18 @@ def parse_funds(body: dict[str, object]) -> BrokerFunds:
 
     equity = payload.get("equity_margin_details")
     block = equity if isinstance(equity, dict) else payload
-    available = block.get("net_available_margin", block.get("available_margin"))
-    used = block.get("used_margin", block.get("utilised_margin"))
+    # `cnc_balance_available` and `cnc_margin_used` are what Groww actually
+    # returns, and CNC is what this system trades -- delivery, never MIS, which
+    # squares off at the close and nothing here models that (§8). The older
+    # names are kept as fallbacks because the shape has moved before and a
+    # rename upstream should degrade to the next candidate rather than to zero.
+    #
+    # Read against a live response: the equity block holds net_equity_margin_used,
+    # cnc_margin_used, mis_margin_used, cnc_balance_available and
+    # mis_balance_available. None of the names this looked for were among them,
+    # so every funds read raised and the console reported no account at all.
+    available = _first(block, "cnc_balance_available", "net_available_margin", "available_margin")
+    used = _first(block, "cnc_margin_used", "net_equity_margin_used", "used_margin")
     if available is None:
         raise BrokerError(f"Groww returned no available margin: {sorted(block)}")
     return BrokerFunds(
