@@ -52,24 +52,28 @@ export function MiniChart({
 
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
-    canvas.height = height * ratio;
+    // Measured, not assumed. Width already came from the box; height did
+    // not, so any disagreement between the two -- a shrunk flex item, a
+    // constrained row -- became a canvas drawn outside its own pane.
+    const box = wrap.clientHeight || height;
+    canvas.height = box * ratio;
     canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    canvas.style.height = `${box}px`;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, width, box);
     ctx.font = "9px ui-monospace, monospace";
 
     const usable = values.filter((v) => Number.isFinite(v));
     if (usable.length === 0) {
       ctx.fillStyle = AXIS;
-      ctx.fillText("no data", 4, height / 2);
+      ctx.fillText("no data", 4, box / 2);
       return;
     }
 
     const pad = { top: 6, right: 4, bottom: first || last ? 12 : 4, left: 4 };
-    const plotH = height - pad.top - pad.bottom;
+    const plotH = box - pad.top - pad.bottom;
     const plotW = width - pad.left - pad.right;
 
     let low = Math.min(...usable);
@@ -153,10 +157,10 @@ export function MiniChart({
 
     if (first || last) {
       ctx.fillStyle = AXIS;
-      if (first) ctx.fillText(first, pad.left, height - 2);
+      if (first) ctx.fillText(first, pad.left, box - 2);
       if (last) {
         const w = ctx.measureText(last).width;
-        ctx.fillText(last, width - pad.right - w, height - 2);
+        ctx.fillText(last, width - pad.right - w, box - 2);
       }
     }
   }, [values, kind, height, colour, baseline, first, last]);

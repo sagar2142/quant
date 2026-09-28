@@ -281,14 +281,18 @@ export function Chart({
     const width = wrap.clientWidth;
     if (width <= 0) return;
     canvas.width = width * ratio;
-    canvas.height = height * ratio;
+    // Measured, not assumed. Width already came from the box; height did
+    // not, so any disagreement between the two -- a shrunk flex item, a
+    // constrained row -- became a canvas drawn outside its own pane.
+    const box = wrap.clientHeight || height;
+    canvas.height = box * ratio;
     canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    canvas.style.height = `${box}px`;
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, width, height);
+    ctx.clearRect(0, 0, width, box);
     ctx.font = "10px ui-monospace, monospace";
 
     // Cleared first, then bail. Returning before the clear left the previous
@@ -305,8 +309,8 @@ export function Chart({
     if (visible.length === 0) return;
 
     const plotW = width - PADDING.left - PADDING.right;
-    const volumeH = (height - PADDING.top - PADDING.bottom) * VOLUME_SHARE;
-    const priceH = height - PADDING.top - PADDING.bottom - volumeH - 6;
+    const volumeH = (box - PADDING.top - PADDING.bottom) * VOLUME_SHARE;
+    const priceH = box - PADDING.top - PADDING.bottom - volumeH - 6;
 
     let low = Infinity;
     let high = -Infinity;
@@ -440,7 +444,7 @@ export function Chart({
         : candle.date.slice(2, 10);
       const w = ctx.measureText(text).width;
       const x = toX(from + offset) - w / 2;
-      ctx.fillText(text, Math.min(Math.max(x, 2), width - PADDING.right - w), height - 6);
+      ctx.fillText(text, Math.min(Math.max(x, 2), width - PADDING.right - w), box - 6);
     }
 
     // ── crosshair ──────────────────────────────────────────────────────────
@@ -450,7 +454,7 @@ export function Chart({
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(Math.round(x) + 0.5, PADDING.top);
-      ctx.lineTo(Math.round(x) + 0.5, height - PADDING.bottom);
+      ctx.lineTo(Math.round(x) + 0.5, box - PADDING.bottom);
       ctx.moveTo(PADDING.left, Math.round(hover.y) + 0.5);
       ctx.lineTo(width - PADDING.right, Math.round(hover.y) + 0.5);
       ctx.stroke();
@@ -467,9 +471,9 @@ export function Chart({
         const w = ctx.measureText(text).width;
         const boxX = Math.min(Math.max(x - w / 2 - 4, 2), width - PADDING.right - w - 8);
         ctx.fillStyle = CROSSHAIR;
-        ctx.fillRect(boxX, height - PADDING.bottom + 2, w + 8, 14);
+        ctx.fillRect(boxX, box - PADDING.bottom + 2, w + 8, 14);
         ctx.fillStyle = GRID;
-        ctx.fillText(text, boxX + 4, height - 6);
+        ctx.fillText(text, boxX + 4, box - 6);
         ctx.fillStyle = AXIS;
       }
     }

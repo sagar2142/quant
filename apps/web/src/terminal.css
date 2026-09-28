@@ -259,10 +259,21 @@ button.ghost:disabled {
   gap: var(--space-2);
 }
 
+/* The pane is a flex item inside `.block`, so it shrinks by default -- and the
+ * canvas inside it does not, because its pixel height is set from JS. A short
+ * row then left a full-height canvas hanging out of its block, painted over
+ * whatever followed: a canvas is a replaced inline element, so it draws above
+ * the block backgrounds beneath it. That is the price chart appearing on top
+ * of the stat tiles.
+ *
+ * `flex: none` keeps the box at the height it was given; `overflow: hidden`
+ * means a canvas that still disagrees is clipped rather than escaping. */
 .chart-canvas {
   position: relative;
   cursor: crosshair;
   user-select: none;
+  flex: none;
+  overflow: hidden;
 }
 
 .chart-canvas canvas {
@@ -895,8 +906,12 @@ table.grid .down {
   color: var(--loss);
 }
 
+/* Same shape as `.chart-canvas`, same reason: a flex item that may shrink,
+ * holding a canvas whose pixel height comes from JS and will not. */
 .mini-chart {
   margin: var(--space-2) var(--space-2) 0;
+  flex: none;
+  overflow: hidden;
 }
 
 .mini-chart canvas {
