@@ -30,6 +30,7 @@ from trading.execution.orders import Order, TradingMode
 
 __all__ = [
     "BrokerAdapter",
+    "BrokerCapabilityError",
     "BrokerError",
     "BrokerFill",
     "BrokerFunds",
@@ -44,6 +45,22 @@ class BrokerError(RuntimeError):
 
     Never swallowed (§14.1.5): a silently dropped order leaves the system
     believing it holds a position it does not.
+    """
+
+
+class BrokerCapabilityError(BrokerError):
+    """The venue does not offer this at all — distinct from failing at it.
+
+    A `BrokerError` means the request was made and did not work: a rejection,
+    a timeout, a bad response. This means there was never anything to call.
+    Groww publishes no trades endpoint, so fills cannot be read from it in any
+    circumstance, and reporting that as a venue failure sends an operator
+    looking for an outage that is not there. It also buries a real failure:
+    once every poll logs the same error, the one that matters looks like the
+    rest of them.
+
+    Still an error rather than an empty answer. "Nothing filled" is a claim,
+    and reconciliation would believe it (§9, §14.1.5).
     """
 
 

@@ -44,6 +44,7 @@ from core.instruments import Instrument, InstrumentId
 from core.orders import OrderType, Side
 from core.secrets import BrokerCredentials
 from trading.execution.broker import (
+    BrokerCapabilityError,
     BrokerError,
     BrokerFill,
     BrokerFunds,
@@ -390,7 +391,7 @@ class GrowwBroker:
         knows, and it is the baseline §9 was written around.
         """
         _ = marker
-        raise BrokerError(
+        raise BrokerCapabilityError(
             "Groww exposes no trades endpoint, so fills cannot be read. "
             "Reconcile against positions() instead — an empty fill list would "
             "assert that nothing traded, which this adapter cannot establish."

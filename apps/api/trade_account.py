@@ -163,10 +163,19 @@ def account_funds(session: str | None = None) -> FundsResponse:
 def executed_fills(session: str | None = None) -> list[ExecutedFill]:
     """Today's executions, as the venue reports them."""
     require_connected(session)
-    from trading.execution.broker import BrokerError  # noqa: PLC0415
+    from trading.execution.broker import BrokerCapabilityError, BrokerError  # noqa: PLC0415
 
     try:
         executed = broker_for(session).fills_since(None)
+    except BrokerCapabilityError as exc:
+        # 501, not 502. Groww publishes no trades endpoint, so this is not the
+        # venue failing -- there was never a call to make. As a 502 it read as
+        # an outage on every poll, which sends an operator hunting for a fault
+        # that does not exist and buries the 502 that would one day be real.
+        #
+        # Still not an empty list: "nothing filled" is a claim this adapter
+        # cannot establish, and reconciliation would believe it (§9).
+        raise HTTPException(status_code=501, detail=str(exc)) from exc
     except BrokerError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return [
