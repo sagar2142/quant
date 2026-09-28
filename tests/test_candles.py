@@ -108,3 +108,52 @@ class TestThePlaneGuardIsAConflictNotACrash:
         with pytest.raises(HTTPException) as caught:
             _frombroker_for("RELIANCE", "NSE", 1, BY_KEY["5m"])
         assert "env=paper" in str(caught.value.detail)
+
+
+class TestABrokerRefusalIsNotAServerFault:
+    """Groww answers 403 on `/historical/candle/range` when the key has no
+    historical-data entitlement. That is a real state an operator fixes on
+    their broker account, and it reached the console as "Internal Server
+    Error" -- which names nothing and reads as a defect in this code.
+    """
+
+    def _refusing(self, monkeypatch) -> None:
+        from apps.api.trade_models import GateStatus
+        from trading.execution.broker import BrokerError
+
+        monkeypatch.setattr(
+            "apps.api.trade_gates.credential_gate",
+            lambda session=None: GateStatus(
+                name="Broker credentials", ready=True, detail="Groww connected"
+            ),
+        )
+
+        class Refusing:
+            def candles(self, *args):
+                raise BrokerError(
+                    "Groww GET /historical/candle/range returned HTTP 403: "
+                    "Access forbidden for this request."
+                )
+
+        monkeypatch.setattr("apps.api.trade_account.broker_for", lambda session=None: Refusing())
+
+    def test_it_is_a_502(self, monkeypatch) -> None:
+        """The venue refused. This server did not fail."""
+        from fastapi import HTTPException
+
+        from apps.api.candles import BY_KEY, _frombroker_for
+
+        self._refusing(monkeypatch)
+        with pytest.raises(HTTPException) as caught:
+            _frombroker_for("RELIANCE", "NSE", 1, BY_KEY["5m"])
+        assert caught.value.status_code == 502
+
+    def test_the_detail_carries_the_venue_s_own_words(self, monkeypatch) -> None:
+        from fastapi import HTTPException
+
+        from apps.api.candles import BY_KEY, _frombroker_for
+
+        self._refusing(monkeypatch)
+        with pytest.raises(HTTPException) as caught:
+            _frombroker_for("RELIANCE", "NSE", 1, BY_KEY["5m"])
+        assert "403" in str(caught.value.detail)

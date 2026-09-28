@@ -198,6 +198,7 @@ def _frombroker_for(
     start = end - timedelta(days=span_days)
 
     from apps.api.trade_account import broker_for  # noqa: PLC0415
+    from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     # The signed-in account's stored keys, where there are any. Without the
     # session this falls back to the environment, so a user who connected a
@@ -210,6 +211,16 @@ def _frombroker_for(
             end.strftime("%Y-%m-%d %H:%M:%S"),
             interval.minutes,
         )
+    except BrokerError as exc:
+        # The venue refused, which is not this server failing. Groww answers 403
+        # here when the key has no historical-data entitlement -- a real and
+        # common state, and one an operator fixes on their broker account, not
+        # in this code. As "Internal Server Error" it named nothing and looked
+        # like a defect; 502 with the venue's own words says who refused.
+        raise HTTPException(
+            status_code=502,
+            detail=f"{interval.label} candles come from the broker, which refused: {exc}",
+        ) from exc
     except PermissionError as exc:
         # The §21 plane guard, fired by the adapter's constructor. The gate
         # above passes on credentials alone -- deliberately, because reading a
