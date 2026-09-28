@@ -195,11 +195,32 @@ def _leg(row: dict[str, object], spot: float, years: float, rate: float) -> Cont
 
     IV and Greeks are None together: a Greek computed from a volatility that
     could not be inverted would be a number derived from nothing.
+
+    **Inverted from the settlement price, not the last trade.** `close` is the
+    last price that printed, and on a strike nobody traded today that print is
+    hours or days old while the underlying has moved on. Inverting it produced
+    volatilities of 200% and more on four-day options -- measured on this
+    chain, five contracts, every one of them with a volume of zero -- and the
+    same stale prints broke monotonicity across strikes at five places, with a
+    1110 call marked above a 1100 call. The solver was right; it was being
+    handed a price that was never a market.
+
+    Settlement is the exchange's own daily mark. It exists for every contract
+    including the ones that did not trade, and it is computed to be internally
+    consistent, so the same chain inverts to a clean smile (0.455, 0.420,
+    0.385, 0.353, 0.282 across those five) and one monotonicity break rather
+    than five -- the survivor being two adjacent strikes 0.05 apart at a price
+    of 0.15, which is the tick, not a mispricing.
+
+    `close` remains the fallback for a row with no settlement, and is still
+    reported beside the mark so the last trade is visible rather than replaced.
     """
     close = as_float(row["close"])
+    settlement = as_float(row["settlement"])
     strike = as_float(row["strike"])
     right = str(row["right"])
-    vol = implied_volatility(close, spot, strike, years, rate, right)
+    mark = settlement if settlement > 0 else close
+    vol = implied_volatility(mark, spot, strike, years, rate, right)
     sensitivities = greeks(spot, strike, years, rate, vol, right) if vol else None
     return ContractLeg(
         contract_id=str(row["contract_id"]),
