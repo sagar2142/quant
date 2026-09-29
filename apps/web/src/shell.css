@@ -33,11 +33,33 @@
   border-bottom: 1px solid var(--border);
   font-size: 12px;
   z-index: var(--z-chrome);
+  /* The bar is one line and stays one line. Without this the row is wider
+     than the shell, which clips rather than scrolls, and the kill switch --
+     the one control that must always be reachable -- is what falls off the
+     right-hand end. */
+  overflow: hidden;
 }
 
+/* Nothing in a 44px bar may wrap to two lines.
+ *
+ * Squeezed, every chip broke its own text instead of shrinking: "stale 37h
+ * 17m" became two 50px lines inside a 44px bar, "NO ACCOUNT" became two, and
+ * the row still overran the shell. Measured at a 1280px viewport before this:
+ * stale 50px, P&L 50px, plane 32px, all of them taller than the bar holding
+ * them. */
+.vitals > * {
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+
+/* The feed lights are the one group that may give ground, because a coloured
+   dot still carries its state after the label is gone. */
 .vitals .feeds {
   display: flex;
   gap: var(--space-3);
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .vitals .feed {
@@ -64,8 +86,10 @@
 }
 
 .vitals .spacer {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
 }
+
 
 .vitals .pnl-pct {
   margin-left: var(--space-2);
@@ -1140,4 +1164,44 @@ tbody tr:hover {
   text-transform: uppercase;
   white-space: nowrap;
   cursor: help;
+}
+
+/* ── the bar gives ground in a fixed order ──────────────────────────────────
+ *
+ * Narrow does not mean broken. Things drop in reverse order of how much they
+ * matter at a glance, so what survives longest is what an operator needs when
+ * something is going wrong: the kill switch, the plane they are trading on,
+ * and the money.
+ *
+ * The session and broker chips are the newest and the first to go, and they
+ * degrade rather than vanish -- the dot alone still says connected or open,
+ * which is most of what either was for. */
+@media (max-width: 1500px) {
+  .vitals .market .label,
+  .vitals .broker .label {
+    display: none;
+  }
+}
+
+@media (max-width: 1280px) {
+  .vitals .feed-name {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .vitals .market,
+  .vitals .broker,
+  .vitals .divider {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  /* The ladder is a picture of the drawdown number printed beside it, so the
+     number is the one to keep. */
+  .vitals .ladder,
+  .vitals .pnl-pct {
+    display: none;
+  }
 }

@@ -300,8 +300,13 @@ export function VitalsBar({
         {/* Keyed on the connection, not on `broker` -- that is configuration
             and reads "groww" on an install that has never stored a key, so
             naming it here would have said GROWW at an account with no
-            credentials at all. */}
-        {vitals.accountConnected ? (vitals.broker || "broker").toUpperCase() : "NO BROKER"}
+            credentials at all.
+
+            The wording is in its own span so a narrow bar can drop it and
+            keep the dot, which carries the same state in less room. */}
+        <span className="label">
+          {vitals.accountConnected ? (vitals.broker || "broker").toUpperCase() : "NO BROKER"}
+        </span>
       </span>
 
       {/* Whether the exchange is open. Without it, "nothing is moving" reads
@@ -324,8 +329,10 @@ export function VitalsBar({
         <span className="dot" aria-hidden="true">
           {vitals.marketPhase === "open" ? "●" : "○"}
         </span>
-        {marketLabel(vitals)}
-        {vitals.marketHolidaysKnown ? "" : "*"}
+        <span className="label">
+          {marketLabel(vitals)}
+          {vitals.marketHolidaysKnown ? "" : "*"}
+        </span>
       </span>
 
       <span className="divider" aria-hidden="true" />
