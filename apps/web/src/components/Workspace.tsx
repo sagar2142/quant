@@ -265,7 +265,31 @@ export function Workspace({ onTrade }: WorkspaceProps) {
   useEffect(() => {
     fetch("/api/intervals")
       .then((r) => (r.ok ? r.json() : []))
-      .then((rows) => setIntervals(Array.isArray(rows) ? rows : []))
+      .then((rows) => {
+        const offered: IntervalInfo[] = Array.isArray(rows) ? rows : [];
+        setIntervals(offered);
+        if (offered.length === 0) return;
+        // A saved layout can name an interval the server has stopped
+        // offering. 4H and 10m were dropped when the candle source changed,
+        // and a panel holding one asked for it on every poll and was told
+        // "unknown interval '4h'" forever -- with no button highlighted to
+        // click off, because the toolbar only draws what the server offers.
+        // Stored state is a suggestion, not an instruction: what the server
+        // no longer serves falls back to the daily bars it always will.
+        const keys = new Set(offered.map((entry) => entry.key));
+        setState((previous) =>
+          previous.panels.some((panel) => panel.interval && !keys.has(panel.interval))
+            ? {
+                ...previous,
+                panels: previous.panels.map((panel) =>
+                  panel.interval && !keys.has(panel.interval)
+                    ? { ...panel, interval: "1d" }
+                    : panel,
+                ),
+              }
+            : previous,
+        );
+      })
       .catch(() => setIntervals([]));
   }, []);
 
