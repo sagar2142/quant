@@ -39,11 +39,14 @@ import httpx
 from core.clock import UTC, utc_now
 
 __all__ = [
+    "DAILY_MINT_BUDGET",
+    "REMINT_COOLDOWN_SECONDS",
     "MintedToken",
     "cached_access_token",
     "forget_cached_tokens",
     "groww_expiry",
     "mint_access_token",
+    "mint_history",
 ]
 
 TOKEN_URL = "https://api.groww.in/v1/token/api/access"  # noqa: S105 - a URL, not a secret
@@ -177,13 +180,61 @@ _LOCK = threading.Lock()
 
 
 def forget_cached_tokens() -> None:
-    """Drop every cached token. For tests, and for a deliberate re-mint."""
+    """Drop every cached token and its mint history. For tests."""
     with _LOCK:
         _TOKENS.clear()
+        _LAST_FORCED.clear()
+        _MINTS.clear()
+
+
+#: Never mint more often than this, whatever the caller asks for.
+#:
+#: The 401 retry asked for a forced mint, and `broker_for` builds an adapter
+#: per request, so a persistent 401 minted once per request -- at a one-second
+#: poll that is the whole day's allowance in two and a half minutes, and then
+#: an account that cannot mint until 06:00 IST. A forced mint is now a request,
+#: not a command.
+REMINT_COOLDOWN_SECONDS = 120.0
+
+#: A local ceiling under Groww's, so the budget is refused here with a message
+#: rather than upstream with a lockout. The headroom is for the mints this
+#: process cannot see: another process, another machine, the same key.
+DAILY_MINT_BUDGET = 100
+
+#: When each fingerprint last minted *under duress*, and every mint in the
+#: current window. The two are separate on purpose: the cooldown exists to stop
+#: a rejected token being re-minted over and over, and must not stand in the way
+#: of the first replacement, which is the one that fixes the ordinary 06:00 IST
+#: expiry.
+_LAST_FORCED: dict[str, datetime] = {}
+_MINTS: dict[str, list[datetime]] = {}
+
+
+def mint_history(api_key: str) -> int:
+    """How many times this key has minted here in the last 24 hours."""
+    fingerprint = _fingerprint(api_key)
+    with _LOCK:
+        return len(_recent(fingerprint))
+
+
+def _fingerprint(api_key: str) -> str:
+    return hashlib.sha256(api_key.strip().encode()).hexdigest()
+
+
+def _recent(fingerprint: str) -> list[datetime]:
+    """Mints inside the trailing 24 hours, pruned in place. Caller holds the lock."""
+    cutoff = utc_now() - timedelta(hours=24)
+    kept = [at for at in _MINTS.get(fingerprint, []) if at > cutoff]
+    _MINTS[fingerprint] = kept
+    return kept
 
 
 def cached_access_token(
-    api_key: str, secret: str, client: httpx.Client | None = None, force: bool = False
+    api_key: str,
+    secret: str,
+    client: httpx.Client | None = None,
+    force: bool = False,
+    replacing: str | None = None,
 ) -> MintedToken:
     """A live token for this key, minting one only when there is no fresh one.
 
@@ -191,15 +242,55 @@ def cached_access_token(
     property of the credential, not of the object that happens to hold it.
 
     Args:
-        force: Mint even if a cached token looks fresh. For the 401 retry,
-            where the cached token is the thing that just failed.
+        force: Prefer a new token over a cached one. A request rather than a
+            command -- see `replacing` and the cooldown.
+        replacing: The token the caller just had rejected. Only the caller
+            holding the newest token may replace it; anyone still carrying an
+            older one is told about the replacement instead of minting another.
+            This is what collapses a burst of concurrent 401s into one mint.
+
+    Raises:
+        GrowwAuthError: when this process has spent its own budget. Refused
+            here, with the count, rather than upstream where the answer is a
+            locked-out account until 06:00 IST.
     """
-    fingerprint = hashlib.sha256(api_key.strip().encode()).hexdigest()
+    fingerprint = _fingerprint(api_key)
     with _LOCK:
-        if not force:
-            held = _TOKENS.get(fingerprint)
-            if held is not None and utc_now() < held.expires_at:
+        held = _TOKENS.get(fingerprint)
+        fresh = held is not None and utc_now() < held.expires_at
+
+        if held is not None and fresh and not force:
+            return held
+
+        if force and held is not None:
+            # Someone already replaced the token this caller was holding, so
+            # the retry can use theirs.
+            if replacing is not None and held.token != replacing:
                 return held
+            last = _LAST_FORCED.get(fingerprint)
+            if last is not None and (utc_now() - last).total_seconds() < REMINT_COOLDOWN_SECONDS:
+                # Too soon. Hand back what there is: a second mint this quickly
+                # cannot be answering a different question than the first.
+                if fresh:
+                    return held
+                raise GrowwAuthError(
+                    "Groww's token was rejected and one was minted moments ago, so this "
+                    f"is not re-minted for another {REMINT_COOLDOWN_SECONDS:.0f}s. "
+                    "A token that fails immediately after minting is a credential "
+                    "problem rather than an expiry."
+                )
+
+        spent = _recent(fingerprint)
+        if len(spent) >= DAILY_MINT_BUDGET:
+            raise GrowwAuthError(
+                f"this process has minted {len(spent)} Groww tokens in 24 hours and will "
+                f"not mint more; Groww's own limit is 150 and reaching it locks the "
+                "account out until 06:00 IST. Something is re-minting in a loop."
+            )
+
         minted = mint_access_token(api_key, secret, client=client)
         _TOKENS[fingerprint] = minted
+        if force:
+            _LAST_FORCED[fingerprint] = utc_now()
+        spent.append(utc_now())
         return minted

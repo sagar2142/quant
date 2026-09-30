@@ -459,3 +459,90 @@ class TestFundsReadTheFieldsGrowwActuallySends:
 
         with pytest.raises(BrokerError, match="no available margin"):
             parse_funds({"payload": {"equity_margin_details": {"something_else": 1.0}}})
+
+
+class TestABurstOfRejectionsCostsOneMint:
+    """Groww allows 150 mints a day and reaching it locks the account out
+    until 06:00 IST.
+
+    The 401 retry asked for a forced mint, and `broker_for` builds an adapter
+    per request, so `_retried` reset with every request. A persistent 401
+    therefore minted once per request -- and the console polls once a second,
+    which is the whole allowance in two and a half minutes, during market
+    hours. This happened.
+    """
+
+    def _counted(self, monkeypatch) -> list[int]:
+        from datetime import timedelta
+
+        from core.clock import utc_now
+        from trading.execution import groww_auth
+
+        groww_auth.forget_cached_tokens()
+        calls: list[int] = []
+
+        def fake(api_key, secret, client=None):
+            calls.append(1)
+            return groww_auth.MintedToken(
+                token=f"minted-{len(calls)}", expires_at=utc_now() + timedelta(hours=1)
+            )
+
+        monkeypatch.setattr(groww_auth, "mint_access_token", fake)
+        return calls
+
+    def test_callers_holding_a_replaced_token_do_not_mint_again(self, monkeypatch) -> None:
+        """The burst collapse. Everyone who was carrying the rejected token
+        gets the replacement rather than minting their own."""
+        from trading.execution.groww_auth import cached_access_token
+
+        calls = self._counted(monkeypatch)
+        first = cached_access_token("key", "secret")
+        # Twenty adapters all discover the same token was rejected.
+        replacements = [
+            cached_access_token("key", "secret", force=True, replacing=first.token)
+            for _ in range(20)
+        ]
+        assert len({r.token for r in replacements}) == 1
+        # One to establish it, one to replace it. Not twenty-one.
+        assert len(calls) == 2
+
+    def test_a_second_forced_mint_is_held_off_by_the_cooldown(self, monkeypatch) -> None:
+        """A token that fails immediately after minting is a credential
+        problem, not an expiry, and re-minting cannot fix it."""
+        from trading.execution.groww_auth import cached_access_token
+
+        calls = self._counted(monkeypatch)
+        first = cached_access_token("key", "secret")
+        second = cached_access_token("key", "secret", force=True, replacing=first.token)
+        # Now claim the *new* one failed too, immediately.
+        third = cached_access_token("key", "secret", force=True, replacing=second.token)
+        assert third.token == second.token
+        assert len(calls) == 2
+
+    def test_the_process_refuses_before_groww_does(self, monkeypatch) -> None:
+        """Refused here with a count, rather than upstream with a lockout."""
+        from trading.execution import groww_auth
+        from trading.execution.groww_auth import (
+            DAILY_MINT_BUDGET,
+            GrowwAuthError,
+            cached_access_token,
+        )
+
+        self._counted(monkeypatch)
+        monkeypatch.setattr(groww_auth, "REMINT_COOLDOWN_SECONDS", 0.0)
+        token = cached_access_token("key", "secret")
+        for _ in range(DAILY_MINT_BUDGET + 5):
+            try:
+                token = cached_access_token("key", "secret", force=True, replacing=token.token)
+            except GrowwAuthError as exc:
+                assert "will not mint more" in str(exc)
+                break
+        else:
+            pytest.fail("the budget was never enforced")
+
+    def test_the_ceiling_leaves_headroom_under_growws(self, monkeypatch) -> None:
+        """Other processes and machines share the key and this one cannot see
+        their mints, so the local cap sits below the real one."""
+        from trading.execution.groww_auth import DAILY_MINT_BUDGET
+
+        assert DAILY_MINT_BUDGET < 150

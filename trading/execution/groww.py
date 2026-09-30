@@ -153,15 +153,17 @@ class GrowwBroker:
 
         if not self.credentials.api_secret.is_set:
             raise BrokerError("Groww API secret is not set, so an access token cannot be minted.")
-        # Process-wide, not per instance. `broker_for` builds an adapter per
-        # request, so instance state lives one request and the 150-mint daily
-        # budget went in minutes once reads stopped needing a live environment.
+        # Process-wide, not per instance: `broker_for` builds an adapter per
+        # request, so instance state lives exactly one request.
         try:
             minted = cached_access_token(
                 self.credentials.api_key.reveal(),
                 self.credentials.api_secret.reveal(),
                 client=self.client,
                 force=force,
+                # Which token was rejected, so the cache can tell "mine failed"
+                # from "someone already replaced it".
+                replacing=self._token or None,
             )
         except GrowwAuthError as exc:
             raise BrokerError(str(exc)) from exc
