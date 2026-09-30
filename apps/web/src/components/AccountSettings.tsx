@@ -74,6 +74,8 @@ export function AccountSettings({
   // button and nothing anywhere saying why.
   const keyRef = useRef<HTMLInputElement>(null);
   const secretRef = useRef<HTMLInputElement>(null);
+  const tokenRef = useRef<HTMLInputElement>(null);
+  const [accessToken, setAccessToken] = useState("");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -96,19 +98,26 @@ export function AccountSettings({
     if (response.ok) onChanged();
   };
 
+  // Whether anything is on file for this broker, which decides whether an
+  // empty field means "keep" or "nothing supplied".
+  const stored = (vault?.brokers ?? []).some((entry) => entry.broker === broker);
+
   const storeKeys = async () => {
     // Whatever is actually in the fields, however it got there.
     const key = keyRef.current?.value ?? apiKey;
     const secret = secretRef.current?.value ?? apiSecret;
-    if (!key || !secret) {
+    const token = tokenRef.current?.value ?? accessToken;
+    // An empty field now means "leave this one alone", so the only thing that
+    // cannot be submitted is an empty form. Demanding key and secret together
+    // made it impossible to add an access token later without retyping a
+    // secret the broker only ever shows once.
+    if (!key && !secret && !token) {
       // Said out loud rather than expressed as a greyed-out button. A control
       // that is dead for a reason the page never states reads as broken.
       setMessage(
-        !key && !secret
-          ? "Enter the API key and secret."
-          : !key
-            ? "The API key is empty."
-            : "The secret key is empty.",
+        stored
+          ? "Nothing to save. Fill the field you want to change; the others keep their stored value."
+          : "Enter the API key and secret.",
       );
       return;
     }
@@ -123,6 +132,7 @@ export function AccountSettings({
           broker,
           api_key: key,
           api_secret: secret,
+          access_token: token,
         }),
       });
       const payload = await response.json();
@@ -469,6 +479,33 @@ export function AccountSettings({
                 <small>
                   The access token is generated from these and refreshed automatically before it
                   expires at 06:00 IST. Both are stored encrypted and never displayed again.
+                </small>
+              </label>
+
+              {/* Normally empty, and normally it should stay that way.
+                  Groww mints the token from the key and secret, so an operator
+                  never needs to see one -- but the mint is capped at 150 a day
+                  and a run of rejected tokens can spend that, after which
+                  nothing can be read until 06:00 IST. A token pasted here is
+                  used as-is and never minted over, which is the way back in
+                  without waiting for the reset. */}
+              <label>
+                <span>Access token (optional)</span>
+                <input
+                  ref={tokenRef}
+                  defaultValue={accessToken}
+                  type="password"
+                  autoComplete="off"
+                  disabled={!account}
+                  placeholder={
+                    account ? "Leave empty — minted automatically" : "Sign in first"
+                  }
+                  onChange={(event) => setAccessToken(event.target.value)}
+                />
+                <small>
+                  Only needed if you have minted one yourself, or if the daily mint limit has
+                  been reached. Supplied here it is used as given and never replaced, so clear
+                  it once it expires at 06:00 IST.
                 </small>
               </label>
 

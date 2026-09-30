@@ -74,7 +74,10 @@ MAX_CREDENTIAL_LENGTH = 8192
 
 class BrokerKeysRequest(BaseModel):
     broker: str = Field(pattern="^(groww)$")
-    api_key: str = Field(min_length=1, max_length=MAX_CREDENTIAL_LENGTH)
+    #: Empty means "keep what is stored". The secret is shown once by the
+    #: broker and cannot be typed again, so a form submitted to change one
+    #: field must not clear the others.
+    api_key: str = Field(default="", max_length=MAX_CREDENTIAL_LENGTH)
     #: Groww has no separate secret; Kite does. Nullable as well as optional,
     #: because a form that does not render the field sends `null` rather than
     #: omitting it, and refusing that is refusing the ordinary case.
@@ -136,6 +139,49 @@ def stored_credentials(settings: dict[str, Any], broker: str) -> dict[str, str] 
     }
 
 
+def _merge_entry(held: dict[str, Any], request: BrokerKeysRequest) -> dict[str, str]:
+    """The stored entry with only the supplied fields changed.
+
+    **An empty field keeps what is stored; it does not clear it.**
+
+    The handler replaced the whole entry, so a form submitted to set one value
+    wiped the other two. The secret is displayed once when the broker creates
+    the key and can never be read back, so that is not an inconvenience -- it
+    is the credential gone, and a new key the only way out. It also made an
+    access token unstorable on its own, which is the one way back in when the
+    daily mint limit has been spent.
+
+    Stored values are ciphertext and are carried across as they are: nothing is
+    decrypted to be re-encrypted, so a field nobody touched stays byte for byte
+    what it was, and its hint stays with it.
+    """
+    from core.clock import utc_now  # noqa: PLC0415
+
+    def merged(field: str, supplied: str) -> tuple[str, bool]:
+        if supplied:
+            return encrypt(supplied), True
+        return str(held.get(field, "")), False
+
+    api_key, key_changed = merged("api_key", request.api_key)
+    api_secret, _ = merged("api_secret", request.api_secret or "")
+    access_token, token_changed = merged("access_token", request.access_token)
+
+    return {
+        "api_key": api_key,
+        "api_secret": api_secret,
+        "access_token": access_token,
+        # Hints are stored in clear on purpose: four characters, they are what
+        # makes "which key is this" answerable, and useless to anyone else.
+        "api_key_hint": _hint(request.api_key)
+        if key_changed
+        else str(held.get("api_key_hint", "")),
+        "access_token_hint": (
+            _hint(request.access_token) if token_changed else str(held.get("access_token_hint", ""))
+        ),
+        "updated_at": utc_now().isoformat(),
+    }
+
+
 def build_broker_keys_router(
     save_settings: Callable[[str, dict[str, Any]], None],
 ) -> APIRouter:
@@ -186,25 +232,20 @@ def build_broker_keys_router(
                 ),
             )
 
-        from core.clock import utc_now  # noqa: PLC0415
-
-        try:
-            entry = {
-                "api_key": encrypt(request.api_key),
-                "api_secret": encrypt(request.api_secret or ""),
-                "access_token": encrypt(request.access_token),
-                # Hints are stored in clear on purpose: they are four
-                # characters, they are what makes "which key is this"
-                # answerable, and they are useless to anyone else.
-                "api_key_hint": _hint(request.api_key),
-                "access_token_hint": _hint(request.access_token),
-                "updated_at": utc_now().isoformat(),
-            }
-        except VaultError as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-
         existing = account.settings.get(SETTINGS_KEY)
         keys = dict(existing) if isinstance(existing, dict) else {}
+        held = keys.get(request.broker)
+        held = dict(held) if isinstance(held, dict) else {}
+
+        try:
+            entry = _merge_entry(held, request)
+        except VaultError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        if not entry["api_key"]:
+            raise HTTPException(
+                status_code=422,
+                detail="an API key is required; none was supplied and none is stored",
+            )
         keys[request.broker] = entry
         save_settings(account.user_id, {**account.settings, SETTINGS_KEY: keys})
         return status(session)
