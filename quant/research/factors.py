@@ -110,6 +110,7 @@ class Factor(str, Enum):
     # rather than merely what it had tried.
     EARNINGS_YIELD = "earnings_yield"
     NET_MARGIN = "net_margin"
+    EARNINGS_SURPRISE = "earnings_surprise"
 
     @property
     def description(self) -> str:
@@ -130,7 +131,7 @@ class Factor(str, Enum):
         Checked so the point-in-time join runs once per study and only when
         something reads it, exactly as `needs_residuals` gates the regression.
         """
-        return self in {Factor.EARNINGS_YIELD, Factor.NET_MARGIN}
+        return self in {Factor.EARNINGS_YIELD, Factor.NET_MARGIN, Factor.EARNINGS_SURPRISE}
 
     @property
     def needs_residuals(self) -> bool:
@@ -206,7 +207,9 @@ def prepare_panel(history: pl.DataFrame, spec: FactorSpec) -> pl.DataFrame:
             adjust_for_inferred_splits,
         )
 
-        frame = adjust_for_inferred_splits(frame, already_sorted=True)
+        frame = adjust_for_inferred_splits(
+            frame, already_sorted=True, keep_factor=spec.factor.needs_fundamentals
+        )
 
     if spec.equities_only:
         frame = frame.filter(pl.col("instrument_id").str.contains(EQUITY_ISIN_MARKER, literal=True))

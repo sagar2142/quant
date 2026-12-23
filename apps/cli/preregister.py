@@ -35,65 +35,14 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import date
 
+from apps.cli.question import question, standard_kill, standard_success
+from apps.cli.questions_second import SECOND_ROUND
 from engine.experiments.registry import Hypothesis
 from engine.experiments.repository import ExperimentRepository
 from ops.db import optional_connection
 
 RULE = "─" * 78
-
-#: The panel runs 2019-01-01 to 2026-07-31. Development takes the first five
-#: years, validation the next eighteen months, and the final year is locked
-#: (§5.3) — touched once per strategy, ever, through the repository's UNIQUE
-#: constraint rather than through good intentions.
-DEV = (date(2019, 1, 1), date(2023, 12, 31))
-VAL = (date(2024, 1, 1), date(2025, 6, 30))
-TEST = (date(2025, 7, 1), date(2026, 7, 31))
-
-
-def question(
-    statement: str,
-    mechanism: str,
-    prediction: str,
-    success: dict[str, object],
-    kill: dict[str, object],
-) -> Hypothesis:
-    """One pre-registered question, on the standard three-way split."""
-    return Hypothesis(
-        statement=statement,
-        economic_mechanism=mechanism,
-        prediction=prediction,
-        success_criteria=success,
-        kill_criteria=kill,
-        dev_start=DEV[0],
-        dev_end=DEV[1],
-        val_start=VAL[0],
-        val_end=VAL[1],
-        test_start=TEST[0],
-        test_end=TEST[1],
-    )
-
-
-#: Success criteria are deliberately uniform and modest: a 21-day IC of 0.02
-#: with a t-statistic above 3, and a quantile spread that survives the round
-#: trip the cost model actually charges. Uniformity is the point — a threshold
-#: tuned per idea is a threshold tuned to the answer.
-def standard_success(ic: float = 0.02, horizon: int = 21) -> dict[str, object]:
-    return {
-        f"ic_{horizon}d": f">= {ic}",
-        "t_stat": ">= 3.0",
-        "net_spread_after_costs": "> 0",
-    }
-
-
-def standard_kill(ic: float = 0.005, horizon: int = 21) -> dict[str, object]:
-    return {
-        f"ic_{horizon}d": f"< {ic}",
-        "or_net_spread": "<= 0",
-        "or_sign": "opposite to prediction",
-    }
-
 
 CATALOGUE: tuple[Hypothesis, ...] = (
     question(
@@ -302,6 +251,9 @@ CATALOGUE: tuple[Hypothesis, ...] = (
 #: else". The dishonest form is the same idea with the provenance deleted.
 CONFIRMATORY: frozenset[str] = frozenset({CATALOGUE[-1].statement})
 
+#: Everything `--register` commits, in the order it was written.
+ALL_QUESTIONS: tuple[Hypothesis, ...] = (*CATALOGUE, *SECOND_ROUND)
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Pre-register research questions (§5.1)")
@@ -331,13 +283,13 @@ def run(argv: list[str] | None = None) -> int:
 
     print()
     print(RULE)
-    print(f"PRE-REGISTERED QUESTIONS — {len(CATALOGUE)} of the 15 the M6/M7 gate wants")
+    print(f"PRE-REGISTERED QUESTIONS — {len(ALL_QUESTIONS)}; the M6/M7 gate wants 15")
     print(RULE)
     print("\n  None of these has been tested. The sixteen factors already in the")
     print("  library are deliberately absent: their results are known, and a")
     print("  hypothesis registered after the answer is not a hypothesis.")
 
-    for index, hypothesis in enumerate(CATALOGUE, start=1):
+    for index, hypothesis in enumerate(ALL_QUESTIONS, start=1):
         show(hypothesis, index)
 
     if not args.register:
@@ -351,11 +303,11 @@ def run(argv: list[str] | None = None) -> int:
             print("\n  database unreachable — nothing registered")
             return 1
         repository = ExperimentRepository(connection)
-        for hypothesis in CATALOGUE:
+        for hypothesis in ALL_QUESTIONS:
             repository.ensure_hypothesis(hypothesis)
         connection.commit()
 
-    print(f"\n  registered {len(CATALOGUE)} hypotheses")
+    print(f"\n  registered {len(ALL_QUESTIONS)} hypotheses")
     print("  Each is OPEN until a gauntlet run resolves it. The gate wants 90%")
     print("  of them rejected — that is the expected outcome, not a failure.")
     print()

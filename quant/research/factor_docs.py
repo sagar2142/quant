@@ -58,6 +58,12 @@ DESCRIPTIONS: dict[Factor, str] = {
         "sells it keeps, and does not need shares outstanding, which "
         "no free Indian source publishes cleanly."
     ),
+    Factor.EARNINGS_SURPRISE: (
+        "Quarterly EPS less the same quarter a year earlier, over the price "
+        "at the announcement (Ball and Brown; Bernard and Thomas). Scored only "
+        "for the ninety days after a filing: the claim is that the reaction is "
+        "slow, not that old news keeps paying."
+    ),
     Factor.RESIDUAL_MOMENTUM: (
         "Momentum of the return that market beta does not explain "
         "(Blitz, Huij and Martens). Cleaner than raw momentum, which "

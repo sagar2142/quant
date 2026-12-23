@@ -40,10 +40,12 @@ import polars as pl
 from apps.cli.backtest import load_panel
 from apps.cli.factor import ROUND_TRIP_COST
 from apps.cli.resolve_studies import (
+    CADENCE_WINDOWS,
     HORIZON_KEYS,
     MIN_T_STAT,
     Verdict,
     run_cadence_study,
+    run_sizing_study,
     run_study,
 )
 from core.config import settings
@@ -116,7 +118,14 @@ TESTED_BY: dict[str, Factor | None] = {
     "Proximity to the 52-week low": Factor.LOW_52W_PROXIMITY,
     "A signal is best traded on the horizon": None,  # cadence, not selection
     "A monthly rebalance is the horizon": None,  # cadence, not selection
+    "Quarterly earnings yield predicts": Factor.EARNINGS_YIELD,
+    "Net margin predicts": Factor.NET_MARGIN,
+    "Prices keep drifting in the direction": Factor.EARNINGS_SURPRISE,
+    "Holding less of a momentum book": None,  # sizing, not selection
 }
+
+#: The question about how much to hold, and the window it committed to.
+SIZING_BY: dict[str, str] = {"Holding less of a momentum book": "dev"}
 
 
 #: The momentum configuration both cadence questions were registered about:
@@ -203,6 +212,17 @@ def judge(  # noqa: PLR0913, PLR0917 - a hypothesis, its criteria, and the data 
 #: the goalposts cannot move after the fact.
 
 
+def unlocked(history: pl.DataFrame) -> pl.DataFrame:
+    """History up to the end of validation (§5.3).
+
+    Signals were scored on everything in the lake, which included the final
+    year every hypothesis registers as locked. A year looked at by each of
+    them on the way past is not one that can be used once at the end.
+    """
+    end = CADENCE_WINDOWS["val"][1]
+    return history.filter(pl.col("event_time").dt.date() <= end)
+
+
 def resolve_one(
     history: pl.DataFrame,
     statement: str,
@@ -221,7 +241,11 @@ def resolve_one(
     if not mapped:
         return None
     if factor is not None:
-        return judge(history, factor, success, kill, args.min_adv, args.sessions)
+        return judge(unlocked(history), factor, success, kill, args.min_adv, args.sessions)
+
+    sizing = next((v for k, v in SIZING_BY.items() if statement.startswith(k)), None)
+    if sizing is not None:
+        return run_sizing_study(history, sizing, args)
 
     cadence = next((v for k, v in CADENCE_BY.items() if statement.startswith(k)), None)
     if cadence is not None:
@@ -239,6 +263,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--commit",
         action="store_true",
         help="Write the verdicts. Without it, nothing is recorded.",
+    )
+    parser.add_argument(
+        "--only",
+        action="append",
+        default=[],
+        metavar="WORDS",
+        help="Resolve only statements beginning with these words. Repeatable.",
     )
     parser.add_argument("--min-adv", type=float, default=1e7)
     parser.add_argument("--sessions", type=int, default=0)
@@ -273,6 +304,8 @@ def run(argv: list[str] | None = None) -> int:
                 "FROM hypotheses WHERE status = 'OPEN' ORDER BY created_at"
             )
             open_rows = cur.fetchall()
+        if args.only:
+            open_rows = [r for r in open_rows if str(r[1]).startswith(tuple(args.only))]
 
         print()
         print(RULE)

@@ -31,12 +31,12 @@ import polars as pl
 
 from apps.cli.backtest import build_universe, nse_instrument
 from apps.cli.factor import ROUND_TRIP_COST
-from apps.cli.runs import Panel, run_cadence
+from apps.cli.runs import MOMENTUM_TOP_FRACTION, Panel, run_cadence, run_strategy
 from core.config import settings
 from core.instruments import InstrumentId
 from data.store.panel import PanelStore
 from engine.experiments.registry import HypothesisStatus
-from quant.math.metrics.performance import cagr, sharpe_ratio
+from quant.math.metrics.performance import cagr, max_drawdown, sharpe_ratio
 from quant.research.factors import (
     FORWARD_HORIZONS,
     Factor,
@@ -45,6 +45,8 @@ from quant.research.factors import (
     prepare_panel,
 )
 from quant.research.ic import analyse_factor
+from quant.strategies.baselines import CrossSectionalMomentum
+from quant.strategies.overlays import VolatilityTarget
 
 LOOKBACK = 252
 SKIP = 21
@@ -66,6 +68,9 @@ MIN_T_STAT = 3.0
 #: The horizon each hypothesis committed to, read from its own success criteria.
 #: A 5-day claim judged on a 21-day IC is unfalsifiable either way.
 HORIZON_KEYS = {"ic_1d": 1, "ic_5d": 5, "ic_21d": 21, "ic_63d": 63}
+
+#: What the sizing hypothesis said it would add.
+MIN_SHARPE_GAIN = 0.1
 
 CADENCE_WINDOWS: dict[str, tuple[date, date]] = {
     "dev": (date(2019, 1, 1), date(2023, 12, 31)),
@@ -93,6 +98,7 @@ __all__ = [
     "cadence_panel",
     "conditioned_net_spread",
     "run_cadence_study",
+    "run_sizing_study",
     "run_study",
 ]
 
@@ -174,6 +180,42 @@ def run_cadence_study(  # noqa: PLR0913, PLR0917 - a hypothesis, its cadence, an
     # Beating a daily book on one window is not permission to trade it. The
     # gauntlet is the next stage, exactly as for a factor that clears stage 3.
     _ = (success, kill)
+    return Verdict(HypothesisStatus.OPEN, f"{reason} — clears its own criteria, needs the gauntlet")
+
+
+def run_sizing_study(history: pl.DataFrame, window: str, args: argparse.Namespace) -> Verdict:
+    """The same momentum book, at full size and scaled to steady volatility.
+
+    Both arms hold the same names on the same days. Both claims have to hold:
+    a scale that raises Sharpe and deepens the worst loss has not done what it
+    was for, and one that only softens the loss could be had by holding cash.
+    """
+    start, end = CADENCE_WINDOWS[window]
+    span = history.filter(pl.col("event_time").dt.date().is_between(start, end))
+    panel = cadence_panel(span, args)
+    if panel is None or span["event_time"].n_unique() < MIN_CADENCE_SESSIONS:
+        return Verdict(HypothesisStatus.OPEN, f"not enough of the {window} window to measure")
+
+    book = CrossSectionalMomentum(
+        lookback_bars=LOOKBACK, skip_bars=SKIP, top_fraction=MOMENTUM_TOP_FRACTION
+    )
+    plain = run_strategy(panel, book)
+    # Capped at one: the claim is about holding less, and this is a cash account.
+    scaled = run_strategy(panel, VolatilityTarget(book, target_vol=0.15, max_leverage=1.0))
+    if plain.size == 0 or scaled.size == 0:
+        return Verdict(HypothesisStatus.OPEN, "no equity curve — nothing traded")
+
+    gain = sharpe_ratio(scaled) - sharpe_ratio(plain)
+    before, after = max_drawdown(plain), max_drawdown(scaled)
+    reason = (
+        f"scaled vs plain on {window}: sharpe {sharpe_ratio(scaled):+.2f} vs "
+        f"{sharpe_ratio(plain):+.2f}, worst fall {after:.1%} vs {before:.1%}, "
+        f"cagr {cagr(scaled):+.2%} vs {cagr(plain):+.2%}"
+    )
+    if gain <= 0 or abs(after) >= abs(before):
+        return Verdict(HypothesisStatus.REJECTED, reason)
+    if gain < MIN_SHARPE_GAIN:
+        return Verdict(HypothesisStatus.OPEN, f"{reason} — better, by less than it claimed")
     return Verdict(HypothesisStatus.OPEN, f"{reason} — clears its own criteria, needs the gauntlet")
 
 
