@@ -35,6 +35,7 @@ import numpy as np
 import numpy.typing as npt
 import polars as pl
 
+from quant.math.stats.overlap import overlapping_t_stat
 from quant.research.factors import FactorSpec, build_factor
 from quant.research.ic import MIN_NAMES_PER_SESSION
 
@@ -75,15 +76,16 @@ class StudyResult:
         return abs(self.t_stat) >= MIN_T_STAT and self.observations >= MIN_SESSIONS
 
 
-def _summarise(values: npt.NDArray[np.float64], detail: str) -> StudyResult:
-    """Mean of a per-session series, with the t-statistic of that mean."""
+def _summarise(values: npt.NDArray[np.float64], detail: str, horizon: int = 1) -> StudyResult:
+    """Mean of a per-session series, with the t-statistic of that mean.
+
+    `values` run in session order, each spanning `horizon` sessions.
+    """
     finite = values[np.isfinite(values)]
     if finite.size < MIN_SESSIONS:
         return StudyResult(0.0, 0.0, int(finite.size), f"{detail} — too few sessions")
     mean = float(np.mean(finite))
-    deviation = float(np.std(finite, ddof=1))
-    t_stat = mean / (deviation / np.sqrt(finite.size)) if deviation > 0 else 0.0
-    return StudyResult(mean, t_stat, int(finite.size), detail)
+    return StudyResult(mean, overlapping_t_stat(finite, horizon), int(finite.size), detail)
 
 
 def _with_column(panel: pl.DataFrame, scored: pl.DataFrame, column: str) -> pl.DataFrame:
@@ -194,13 +196,17 @@ def conditional_ic(
         )
         .filter((pl.col("names") >= MIN_NAMES_PER_SESSION) & pl.col("ic").is_finite())
     )
-    wide = per_session.pivot(on="bucket", index="event_time", values="ic").drop_nulls()
+    wide = (
+        per_session.pivot(on="bucket", index="event_time", values="ic")
+        .drop_nulls()
+        .sort("event_time")
+    )
     top, bottom = str(BUCKETS - 1), "0"
     if top not in wide.columns or bottom not in wide.columns:
         return StudyResult(0.0, 0.0, 0, "one bucket never had enough names")
 
     difference = (wide[top] - wide[bottom]).to_numpy()
-    return _summarise(difference, f"IC in the top {condition} tercile minus the bottom")
+    return _summarise(difference, f"IC in the top {condition} tercile minus the bottom", horizon)
 
 
 def double_sorted_ic(
@@ -232,9 +238,12 @@ def double_sorted_ic(
         .filter((pl.col("names") >= MIN_NAMES_PER_SESSION) & pl.col("ic").is_finite())
         .group_by("event_time")
         .agg(pl.col("ic").mean().alias("ic"))
+        .sort("event_time")
     )
     return _summarise(
-        per_session["ic"].to_numpy(), f"mean IC within {control} terciles, not across them"
+        per_session["ic"].to_numpy(),
+        f"mean IC within {control} terciles, not across them",
+        horizon,
     )
 
 
