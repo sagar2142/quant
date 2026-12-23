@@ -28,9 +28,10 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from apps.cli import ingest_fo, ingest_indices, ingest_nse
+from apps.cli import ingest_delivery, ingest_fo, ingest_indices, ingest_nse
 from core.clock import utc_now
 from core.config import settings
+from data.store.delivery import DeliveryStore
 from data.store.derivatives import DerivativesStore
 from data.store.indices import IndexStore
 from data.store.panel import PanelStore
@@ -48,6 +49,7 @@ BACKFILL_COMMAND = {
     "bse": "python -m apps.cli.ingest_nse --venue BSE --start {start}",
     "fo": "python -m apps.cli.ingest_fo --start {start}",
     "indices": "python -m apps.cli.ingest_indices --start {start}",
+    "delivery": "python -m apps.cli.ingest_delivery --start {start}",
 }
 
 
@@ -91,6 +93,8 @@ def held_sessions(feed: Feed, lake: Path) -> list[date]:
             return DerivativesStore(lake).sessions()
         if feed.name == "indices":
             return IndexStore(lake).sessions()
+        if feed.name == "delivery":
+            return DeliveryStore(lake).sessions()
     except OSError:
         return []
     raise KeyError(f"no store for feed {feed.name!r}")
@@ -116,6 +120,10 @@ def run_plan(plan: Plan, lake: Path, pause: float) -> Outcome:
             ok, failed = ingest_fo.fetch_range(DerivativesStore(lake), plan.start, plan.end, pause)
         elif plan.feed.name == "indices":
             ok, failed = ingest_indices.fetch_range(IndexStore(lake), plan.start, plan.end, pause)
+        elif plan.feed.name == "delivery":
+            ok, failed = ingest_delivery.fetch_range(
+                DeliveryStore(lake), plan.start, plan.end, pause
+            )
         else:  # pragma: no cover - FEEDS and this function are edited together
             return Outcome(plan, error=f"no fetcher for feed {plan.feed.name!r}")
     except Exception as exc:  # noqa: BLE001 - one feed must not take down the run
@@ -366,6 +374,7 @@ def run(argv: list[str] | None = None) -> int:
     stale = [o for o in outcomes if not o.ok]
     if stale:
         print(f"\n  {len(stale)} feed(s) due but not ingested: {[o.plan.feed.name for o in stale]}")
+    if any(o.plan.feed.required for o in stale):
         return 1
     return 0
 

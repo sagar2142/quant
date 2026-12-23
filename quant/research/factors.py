@@ -112,6 +112,9 @@ class Factor(str, Enum):
     NET_MARGIN = "net_margin"
     EARNINGS_SURPRISE = "earnings_surprise"
 
+    # ── who took the shares home (§6) ───────────────────────────────────────
+    DELIVERY_SHIFT = "delivery_shift"
+
     @property
     def description(self) -> str:
         """What this factor is, and the published effect it comes from.
@@ -132,6 +135,11 @@ class Factor(str, Enum):
         something reads it, exactly as `needs_residuals` gates the regression.
         """
         return self in {Factor.EARNINGS_YIELD, Factor.NET_MARGIN, Factor.EARNINGS_SURPRISE}
+
+    @property
+    def needs_delivery(self) -> bool:
+        """Whether the factor reads NSE's delivered quantities."""
+        return self is Factor.DELIVERY_SHIFT
 
     @property
     def needs_residuals(self) -> bool:
@@ -276,6 +284,10 @@ def build_factor(
         from quant.research.fundamentals import attach_fundamentals  # noqa: PLC0415 - cycle
 
         panel = attach_fundamentals(panel, settings.lake)
+    if spec.factor.needs_delivery:
+        from quant.research.delivery import attach_delivery  # noqa: PLC0415 - cycle
+
+        panel = attach_delivery(panel, settings.lake)
     if spec.factor.needs_residuals:
         # One regression per study, not per factor: it is the expensive part.
         from quant.research.residual import add_residuals  # noqa: PLC0415 - cycle

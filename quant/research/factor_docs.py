@@ -58,6 +58,11 @@ DESCRIPTIONS: dict[Factor, str] = {
         "sells it keeps, and does not need shares outstanding, which "
         "no free Indian source publishes cleanly."
     ),
+    Factor.DELIVERY_SHIFT: (
+        "Share of the week's volume that was delivered rather than squared off, "
+        "less the same company's share over the last sixty sessions. A rise "
+        "means more of the buying is being kept. NSE publishes it from 2020."
+    ),
     Factor.EARNINGS_SURPRISE: (
         "Quarterly EPS less the same quarter a year earlier, over the price "
         "at the announcement (Ball and Brown; Bernard and Thomas). Scored only "

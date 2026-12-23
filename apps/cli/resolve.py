@@ -121,6 +121,7 @@ TESTED_BY: dict[str, Factor | None] = {
     "Quarterly earnings yield predicts": Factor.EARNINGS_YIELD,
     "Net margin predicts": Factor.NET_MARGIN,
     "Prices keep drifting in the direction": Factor.EARNINGS_SURPRISE,
+    "A rise in the share of volume taken": Factor.DELIVERY_SHIFT,
     "Holding less of a momentum book": None,  # sizing, not selection
 }
 

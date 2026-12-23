@@ -170,6 +170,17 @@ def _residual_expression(factor: Factor) -> pl.Expr:
             .otherwise(pl.col("net_profit") / pl.col("revenue"))
         )
 
+    if factor is Factor.DELIVERY_SHIFT:
+        # The last week's delivered share against the company's own last
+        # quarter. Its own, because the level is mostly about what kind of
+        # company it is: a utility is always taken home and a favourite of day
+        # traders never is.
+        def share(window: int) -> pl.Expr:
+            delivered = pl.col("delivered_quantity").rolling_sum(window).over(by)
+            return delivered / pl.col("traded_quantity").rolling_sum(window).over(by)
+
+        return share(5) - share(60)
+
     if factor is Factor.EARNINGS_SURPRISE:
         # Against the same quarter a year earlier, which removes the season
         # without needing an analyst's forecast nobody here has. Scaled by the

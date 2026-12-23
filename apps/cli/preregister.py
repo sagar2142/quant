@@ -38,6 +38,7 @@ import sys
 
 from apps.cli.question import question, standard_kill, standard_success
 from apps.cli.questions_second import SECOND_ROUND
+from apps.cli.questions_third import THIRD_ROUND
 from engine.experiments.registry import Hypothesis
 from engine.experiments.repository import ExperimentRepository
 from ops.db import optional_connection
@@ -252,7 +253,7 @@ CATALOGUE: tuple[Hypothesis, ...] = (
 CONFIRMATORY: frozenset[str] = frozenset({CATALOGUE[-1].statement})
 
 #: Everything `--register` commits, in the order it was written.
-ALL_QUESTIONS: tuple[Hypothesis, ...] = (*CATALOGUE, *SECOND_ROUND)
+ALL_QUESTIONS: tuple[Hypothesis, ...] = (*CATALOGUE, *SECOND_ROUND, *THIRD_ROUND)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
