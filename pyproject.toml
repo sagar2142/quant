@@ -43,6 +43,10 @@ dependencies = [
     # importing because a *different* package dropped a dependency is a bad way
     # to lose the fundamentals feed.
     "lxml>=5.0",
+    # Accounts and stored broker keys (ops/mongo.py, core/vault.py). Imported when
+    # first used, so nothing failed at start-up while they were undeclared.
+    "pymongo>=4.7",
+    "cryptography>=42.0",
     # zoneinfo has no tz database on Windows; this supplies it
     "tzdata>=2024.1",
 ]
