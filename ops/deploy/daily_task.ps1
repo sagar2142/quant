@@ -14,12 +14,18 @@
 # nobody is going to configure logrotate for it, so it keeps the last few
 # thousand and forgets the rest.
 
+# -IfNeeded is how the catch-up task calls this. It exits at once when the last
+# evening's run already finished, so retrying costs nothing on a good night.
+param([switch]$IfNeeded)
+
 $ErrorActionPreference = "Continue"
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 $logDir = Join-Path $repo "logs"
 $log = Join-Path $logDir "daily.log"
+# Written at the end of a run that left nothing for a retry to do.
+$doneFile = Join-Path $logDir "daily.done"
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
@@ -36,6 +42,33 @@ function Write-Stream($line) {
     Add-Content -Path $log -Value $text
     Write-Host $text
 }
+
+function Get-LastDue {
+    # 19:15 on the most recent weekday that has had one.
+    $due = (Get-Date).Date.AddHours(19).AddMinutes(15)
+    if ($due -gt (Get-Date)) { $due = $due.AddDays(-1) }
+    while ($due.DayOfWeek -in "Saturday", "Sunday") { $due = $due.AddDays(-1) }
+    return $due
+}
+
+if ($IfNeeded -and (Test-Path $doneFile) -and (Get-Item $doneFile).LastWriteTime -ge (Get-LastDue)) {
+    exit 0
+}
+
+# One at a time. Task Scheduler's own guard is per task, and there are two tasks
+# that run this. An abandoned mutex belongs to a run that was killed, which is
+# the case the retry exists for, so it is taken rather than respected.
+$mutex = New-Object System.Threading.Mutex($false, "neutron-daily-run")
+try { $mine = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+if (-not $mine) {
+    Write-Log "skipped another run is in progress"
+    exit 0
+}
+
+# First, before anything that can fail. Compiling the helper below runs the C#
+# compiler, and a run killed during it left no trace of having started.
+if ($IfNeeded) { Write-Log "start   catch-up; the last evening run did not finish" }
+else { Write-Log "start   evening run" }
 
 # KEEP THE MACHINE AWAKE WHILE THIS RUNS.
 #
@@ -56,11 +89,17 @@ $awakeSignature = @'
 [DllImport("kernel32.dll", SetLastError = true)]
 public static extern uint SetThreadExecutionState(uint esFlags);
 '@
-$Awake = Add-Type -MemberDefinition $awakeSignature -Name "Power" -Namespace "Neutron" -PassThru
+$Awake = $null
+try {
+    $Awake = Add-Type -MemberDefinition $awakeSignature -Name "Power" -Namespace "Neutron" -PassThru -ErrorAction Stop
+} catch {
+    Write-Log "WARN    no keep-awake helper: $_"
+}
 $ES_CONTINUOUS = [uint32]"0x80000000"
 $ES_SYSTEM_REQUIRED = [uint32]"0x00000001"
 
 function Start-KeepAwake {
+    if ($null -eq $Awake) { return }
     $previous = $Awake::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED)
     if ($previous -eq 0) {
         # Reported, not fatal. A run that cannot pin the machine awake is
@@ -71,6 +110,7 @@ function Start-KeepAwake {
 }
 
 function Stop-KeepAwake {
+    if ($null -eq $Awake) { return }
     # Released explicitly. Left set, it would keep the machine awake until the
     # next reboot -- a worse bug than the one being fixed.
     [void]$Awake::SetThreadExecutionState($ES_CONTINUOUS)
@@ -133,6 +173,9 @@ if ($code -eq 0) {
     & $python -m apps.cli.paper --top 30 2>&1 |
         ForEach-Object { Write-Stream $_ }
     $cycleCode = $LASTEXITCODE
+    # The task reports the cycle's failure too. It used to report the ingest's
+    # success, and a halted book looked like a good night.
+    $code = $cycleCode
 
     if ($cycleCode -eq 2) {
         # A reconciliation halt. It survives restarts and only a human clears
@@ -173,5 +216,9 @@ if (Test-Path $log) {
     Set-Content -Path $log -Value $kept
 }
 
+# 2 is a halt. Only a person clears one, so running again tonight cannot help.
+if ($code -eq 0 -or $code -eq 2) { Set-Content -Path $doneFile -Value (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
+
 Stop-KeepAwake
+$mutex.ReleaseMutex()
 exit $code

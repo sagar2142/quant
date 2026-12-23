@@ -19,10 +19,13 @@ import argparse
 import subprocess
 import sys
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
+from apps.cli.daily import held_sessions
 from core.config import settings
 from ops.attestations import AttestationStore, slug_for
+from ops.schedule import feed_named
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -129,8 +132,25 @@ def machine_checks() -> list[Check]:
 #: nothing; a run of them is the claim worth making.
 RECONCILED_STREAK = 10
 
-#: Cycles the M9 gate asks for: six weeks of trading, five days a week.
-M9_CYCLES = 30
+#: Sessions the M9 gate asks for: six weeks of trading, five days a week.
+M9_SESSIONS = 30
+
+
+def continuity_check(traded: set[date], held: list[date]) -> Check:
+    """Six weeks *continuous*, which is what §M9 asks for.
+
+    This counted rows. Thirty-four cycles read 34/30 and passed, spread over
+    seventy-two sessions with more missed than traded -- a strategy observed on
+    the evenings the laptop happened to be open, which is not the six weeks the
+    gate is about.
+    """
+    window = sorted(held)[-M9_SESSIONS:]
+    done = sum(1 for session in window if session in traded)
+    if len(window) < M9_SESSIONS:
+        detail = f"only {len(window)} sessions in the lake to measure against"
+    else:
+        detail = f"{done} of the last {M9_SESSIONS} sessions traded; {len(traded)} cycles in all"
+    return Check("paper run: six weeks without a gap", done >= M9_SESSIONS, detail)
 
 
 def operational_checks() -> list[Check]:
@@ -151,14 +171,8 @@ def operational_checks() -> list[Check]:
     rows = PaperStateStore(REPO / "paper").equity_history()
     checks: list[Check] = []
 
-    cycles = len(rows)
-    checks.append(
-        Check(
-            "paper run has reached six weeks",
-            cycles >= M9_CYCLES,
-            f"{cycles}/{M9_CYCLES} cycles recorded",
-        )
-    )
+    traded = {date.fromisoformat(str(row["session"])[:10]) for row in rows if row.get("session")}
+    checks.append(continuity_check(traded, held_sessions(feed_named("nse"), settings.lake)))
 
     # Counted from the end backwards: the question is whether the books agree
     # *now* and have agreed since, not whether they ever managed a run of ten.
@@ -299,10 +313,6 @@ def run(argv: list[str] | None = None) -> int:
     print("  whether the code is sound.")
 
     outstanding = print_attestations()
-
-    signed = len(HUMAN_ATTESTATIONS) - len(outstanding)
-    print(f"  {signed}/{len(HUMAN_ATTESTATIONS)} attested.  Record one with:")
-    print("      python -m apps.cli.attest --list")
 
     print("─" * 72)
     if failed:
