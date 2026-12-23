@@ -9,13 +9,18 @@ round-trips to the paisa.
 
 from __future__ import annotations
 
+import argparse
 import json
-from datetime import date, timedelta
+from dataclasses import replace
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+import polars as pl
 import pytest
 
-from core.clock import utc_now
+from apps.cli.paper_book import book_name, rebalance_due
+from apps.cli.paper_compare import compare, find_books
+from core.clock import UTC, utc_now
 from core.instruments import AssetClass, Currency, Exchange, Instrument, InstrumentId
 from core.orders import Side
 from engine.accounting import Fill, Portfolio
@@ -148,6 +153,71 @@ class TestWholeShares:
         quantity = portfolio.position(A).quantity
         assert quantity == quantity.to_integral_value()
         assert quantity > 0
+
+
+class TestBetweenRebalances:
+    def test_the_book_is_valued_and_reconciled_and_not_traded(self):
+        broker = PaperBroker(instruments=INSTRUMENTS)
+        portfolio = Portfolio(cash=Decimal(1_000_000))
+        inputs = replace(inputs_for({A: Decimal("0.5")}), trade=False)
+        report = session_for(broker, WIDE_LIMITS).run_cycle(portfolio, Decimal(1_000_000), inputs)
+        assert (report.planned, report.submitted) == (0, 0)
+        assert report.reconciliation is not None
+        assert portfolio.cash == Decimal(1_000_000)
+
+    @pytest.mark.parametrize(
+        ("last", "every", "due"),
+        [
+            (None, 21, True),
+            (date(2026, 1, 1), 1, True),
+            (date(2026, 1, 10), 21, False),
+            (date(2026, 1, 9), 21, True),
+        ],
+    )
+    def test_the_wait_is_counted_in_sessions(self, last, every, due):
+        """Thirty daily sessions, the 1st to the 30th. An evening the machine
+        was off is still a session."""
+        start = datetime(2026, 1, 1, 10, tzinfo=UTC)
+        history = pl.DataFrame({"event_time": [start + timedelta(days=n) for n in range(30)]})
+        state = PaperState("t", Portfolio(cash=Decimal(1)), Decimal(1), last_rebalance=last)
+        assert rebalance_due(state, history, every) is due
+
+    def test_the_last_decision_survives_a_restart(self, tmp_path):
+        store = PaperStateStore(tmp_path)
+        day = date(2026, 1, 9)
+        store.save(PaperState("t", Portfolio(cash=Decimal(1)), Decimal(1), last_rebalance=day))
+        assert store.restore().last_rebalance == day
+
+    def test_the_first_account_keeps_its_name(self):
+        assert book_name(argparse.Namespace(rebalance_every=1)) == "paper-momentum"
+        assert book_name(argparse.Namespace(rebalance_every=21)) == "paper-momentum-21d"
+
+
+class TestBooksSideBySide:
+    def book(self, root, name, rows) -> None:
+        store = PaperStateStore(root)
+        store.save(PaperState(name, Portfolio(cash=Decimal(1)), Decimal(1)))
+        for day, equity, fees in rows:
+            store.append_equity(date(2026, 1, day), Decimal(equity), Decimal(1), Decimal(fees))
+
+    def test_a_late_starter_is_not_judged_on_what_it_missed(self, tmp_path):
+        self.book(tmp_path, "daily", [(1, 100, 1), (2, 200, 5), (5, 100, 6), (6, 150, 9)])
+        self.book(tmp_path / "monthly", "monthly", [(2, 100, 0), (5, 110, 2), (6, 121, 2)])
+        shared, lines = compare(find_books(tmp_path))
+        assert len(shared) == 3
+        daily, monthly = lines
+        assert (daily.growth, daily.worst_fall, daily.fees) == (
+            Decimal("-0.25"),
+            Decimal("-0.5"),
+            Decimal(4),
+        )
+        assert (monthly.growth, monthly.worst_fall) == (Decimal("0.21"), Decimal(0))
+
+    def test_books_that_never_met_are_not_compared(self, tmp_path):
+        self.book(tmp_path, "daily", [(1, 100, 0)])
+        self.book(tmp_path / "monthly", "monthly", [(2, 100, 0)])
+        assert compare(find_books(tmp_path)) == ([], [])
+        assert compare([]) == ([], [])
 
 
 class TestRiskEnforcement:
@@ -390,7 +460,9 @@ class TestHeldNamesStayMarkable:
             )
         )
 
-        args = argparse.Namespace(lookback=60, skip=5, gross=Decimal("0.9"), top=1, lake=None)
+        args = argparse.Namespace(
+            lookback=60, skip=5, gross=Decimal("0.9"), top=1, lake=None, rebalance_every=1
+        )
         # The universe contains only the ranked name; the held one has dropped.
         report = run_cycle_for(state, history, (InstrumentId(ranked),), args)
         assert report is not None

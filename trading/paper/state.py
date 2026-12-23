@@ -69,6 +69,9 @@ class PaperState:
     last_cycle_at: datetime | None = None
     #: Session the last cycle traded, so the same bhavcopy is never traded twice.
     last_session: date | None = None
+    #: Session the targets were last re-decided. Unset on a book that decides
+    #: every session, and on files written before there was any other kind.
+    last_rebalance: date | None = None
     #: Set on an unexplained reconciliation break. Survives restarts on
     #: purpose: a halt that a re-run resets is not a halt (§9).
     halted: bool = False
@@ -301,6 +304,7 @@ def _encode_state(state: PaperState) -> dict[str, object]:
         "cycles": state.cycles,
         "last_cycle_at": state.last_cycle_at.isoformat() if state.last_cycle_at else None,
         "last_session": state.last_session.isoformat() if state.last_session else None,
+        "last_rebalance": state.last_rebalance.isoformat() if state.last_rebalance else None,
         "halted": state.halted,
         "halt_reason": state.halt_reason,
         "breaks": state.breaks,
@@ -356,6 +360,7 @@ def _decode_state(raw: dict[str, object]) -> PaperState:
     marker = raw.get("fill_marker")
     last_cycle_raw = raw.get("last_cycle_at")
     last_session_raw = raw.get("last_session")
+    rebalanced_raw = raw.get("last_rebalance")
     return PaperState(
         strategy_id=str(raw["strategy_id"]),
         portfolio=portfolio,
@@ -367,6 +372,9 @@ def _decode_state(raw: dict[str, object]) -> PaperState:
         ),
         last_session=(
             date.fromisoformat(str(last_session_raw)) if last_session_raw is not None else None
+        ),
+        last_rebalance=(
+            date.fromisoformat(str(rebalanced_raw)) if rebalanced_raw is not None else None
         ),
         halted=bool(raw.get("halted", False)),
         halt_reason=str(raw.get("halt_reason", "")),

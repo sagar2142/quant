@@ -198,6 +198,15 @@ if ($code -eq 0) {
         & $python -m apps.cli.drift --top 30 2>&1 |
             ForEach-Object { Write-Stream $_ }
         Write-Log "ok      drift recorded"
+
+        # The same names decided once a month, in an account of its own. Its
+        # failure is logged and changes nothing above: it is a comparison, and
+        # the forward test does not depend on it.
+        Write-Log "start   monthly book"
+        & $python -m apps.cli.paper --top 30 --rebalance-every 21 --state-dir paper\monthly 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        if ($LASTEXITCODE -eq 0) { Write-Log "ok      monthly book" }
+        else { Write-Log "WARN    monthly book exit $LASTEXITCODE" }
     }
 
     # Restored, so nothing after this inherits a plane this block invented.

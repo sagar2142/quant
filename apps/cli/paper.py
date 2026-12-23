@@ -30,7 +30,7 @@ from pathlib import Path
 import polars as pl
 
 from apps.cli.backtest import build_universe, load_panel, nse_instrument
-from apps.cli.paper_book import build_strategy
+from apps.cli.paper_book import book_name, build_strategy, rebalance_due
 from apps.cli.paper_market import (
     announced_results,
     latest_marks,
@@ -73,6 +73,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "name at 10%% of NAV — the strategy must fit inside the limit, "
             "because the limit will not move for the strategy (§8)."
         ),
+    )
+    parser.add_argument(
+        "--rebalance-every",
+        type=int,
+        default=1,
+        metavar="SESSIONS",
+        help="Sessions between decisions. Give a second book its own --state-dir.",
     )
     parser.add_argument("--lake", default=None)
     parser.add_argument("--state-dir", type=Path, default=Path("paper"))
@@ -135,7 +142,7 @@ def resume_state(store: PaperStateStore, args: argparse.Namespace) -> PaperState
     recorded even if this cycle then fails for other reasons.
     """
     try:
-        state = load_or_create_state(store, "paper-momentum", args.cash)
+        state = load_or_create_state(store, book_name(args), args.cash)
     except StateCorruptError as exc:
         print(exc)
         return None
@@ -162,6 +169,7 @@ def run_cycle_for(
     args: argparse.Namespace,
 ) -> CycleReport:
     """Assemble the market and run one cycle. Pure assembly, no persistence."""
+    trade = rebalance_due(state, history, args.rebalance_every)
     symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
 
     # The universe *and* whatever is already held. A name that ranked into the
@@ -189,6 +197,8 @@ def run_cycle_for(
     session_stamp = history["event_time"].max()
     assert isinstance(session_stamp, datetime)
 
+    if trade and args.rebalance_every > 1:
+        state.last_rebalance = session_stamp.date()
     cycle = PaperSession(
         instruments=instruments,
         cost_model=NseEquityCostModel(),
@@ -213,6 +223,7 @@ def run_cycle_for(
             # written, and was skipped on every order ever placed because
             # nothing supplied a cluster to check.
             clusters=assign_clusters(history, tuple(instruments)),
+            trade=trade,
         ),
         # Broker is rebuilt fresh each run, so its fill log starts empty and
         # the persisted marker must not be applied to it.

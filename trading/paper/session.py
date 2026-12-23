@@ -83,6 +83,9 @@ class CycleInputs:
     #: nothing is announced. The two are opposite findings and the risk engine
     #: reports the first as unmeasured rather than clear.
     days_to_results: dict[InstrumentId, int] = field(default_factory=dict)
+    #: False on a session between rebalances: the book is valued and reconciled
+    #: and nothing is ordered.
+    trade: bool = True
 
 
 @dataclass(frozen=True)
@@ -216,7 +219,11 @@ class PaperSession:
             fill_marker=fill_marker,
         )
 
-        deltas = self.planner.plan(portfolio, inputs.weights, inputs.marks, opening_equity)
+        deltas = (
+            self.planner.plan(portfolio, inputs.weights, inputs.marks, opening_equity)
+            if inputs.trade
+            else []
+        )
         report.planned = len(deltas)
 
         # Signed notional of orders already sent this cycle. The portfolio does

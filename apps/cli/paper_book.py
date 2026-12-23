@@ -12,11 +12,14 @@ from __future__ import annotations
 import argparse
 from decimal import Decimal
 
+import polars as pl
+
 from quant.strategies.base import Strategy
 from quant.strategies.baselines import CrossSectionalMomentum
+from trading.paper.state import PaperState
 from trading.risk.limits import RiskLimits
 
-__all__ = ["build_strategy"]
+__all__ = ["book_name", "build_strategy", "rebalance_due"]
 
 
 def build_strategy(args: argparse.Namespace) -> Strategy:
@@ -39,3 +42,21 @@ def build_strategy(args: argparse.Namespace) -> Strategy:
         gross=args.gross,
         max_position=RiskLimits().max_position_pct,
     )
+
+
+def rebalance_due(state: PaperState, history: pl.DataFrame, every: int) -> bool:
+    """Whether this session re-decides the book or only values it.
+
+    Counted in sessions the market held, not cycles this machine ran: a missed
+    evening must not push the next decision back a day.
+    """
+    if every <= 1 or state.last_rebalance is None:
+        return True
+    since = history.filter(pl.col("event_time").dt.date() > state.last_rebalance)
+    return since["event_time"].dt.date().n_unique() >= every
+
+
+def book_name(args: argparse.Namespace) -> str:
+    """What to call this account. The daily one keeps the name it started with."""
+    every = args.rebalance_every
+    return "paper-momentum" if every <= 1 else f"paper-momentum-{every}d"
