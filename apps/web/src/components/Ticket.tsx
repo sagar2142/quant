@@ -60,6 +60,11 @@ interface Preview {
   estimated_costs: string;
   cash_impact: string;
   allowed: boolean;
+  //: "account" when judged against the broker's own balance and holdings,
+  //: which is what a submit uses; "typed" when only the capital below was used.
+  basis: string;
+  note: string;
+  budget_remaining: string | null;
   breaches: string[];
   checks: Check[];
 }
@@ -104,6 +109,9 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
   //: single click is one mis-aimed pointer away from a position you did not
   //: choose.
   const [confirming, setConfirming] = useState(false);
+  //: One key per order meant to be placed. A double click repeats it and the
+  //: server refuses the second, so it changes only when a new preview is run.
+  const [orderKey, setOrderKey] = useState("");
 
   useEffect(() => {
     fetch("/api/trade/status")
@@ -204,6 +212,7 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
         return;
       }
       setPreview(payload as Preview);
+      setOrderKey(crypto.randomUUID());
     } catch (exc) {
       setPreview(null);
       setMessage(String(exc));
@@ -220,7 +229,7 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
       const response = await fetch("/api/trade/orders", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body(preview.last_close)),
+        body: JSON.stringify({ ...body(preview.last_close), client_order_id: orderKey }),
       });
       const payload = await response.json();
       if (!response.ok) {
@@ -235,7 +244,11 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
         }
         return;
       }
-      setMessage(`sent — broker order ${payload.broker_order_id}`);
+      setMessage(
+        payload.recorded === false
+          ? `sent — broker order ${payload.broker_order_id}, but it was not recorded here. Reconcile from the order book.`
+          : `sent — broker order ${payload.broker_order_id}`,
+      );
       setConfirming(false);
     } catch (exc) {
       setMessage(String(exc));
@@ -340,7 +353,7 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
             onChange={(event) => setEquity(event.target.value)}
             inputMode="numeric"
           />
-          <small>Basis for position and exposure limits.</small>
+          <small>Used only when no broker is connected.</small>
         </label>
 
         {!contract && quote && Number(quantity) > 0 && Number(equity) > 0 && (
@@ -417,7 +430,15 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
               ))}
             </ul>
 
-            {preview.allowed ? (
+            <p className="gates-note">
+              {preview.basis === "account"
+                ? `Checked against your broker account. ₹${preview.budget_remaining} left of today's live budget.`
+                : `Checked against typed capital only, not your holdings${preview.note ? ` — ${preview.note}` : "."}`}
+            </p>
+
+            {preview.kind === "OPTION" ? (
+              <p className="rejected">Options can be previewed here, not sent.</p>
+            ) : preview.allowed ? (
               confirming ? (
                 <div className="confirm">
                   <p>

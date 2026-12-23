@@ -25,11 +25,19 @@ them is the one that gets somebody hurt (§9).
 
 from __future__ import annotations
 
+import logging
 from decimal import Decimal
+from typing import TYPE_CHECKING
 
 from apps.api.snapshot import BookSnapshot
+from core.clock import utc_now
+
+if TYPE_CHECKING:  # pragma: no cover - types only
+    from trading.execution.live_ledger import AccountMarks
 
 __all__ = ["live_snapshot", "no_account"]
+
+logger = logging.getLogger("uvicorn.error")
 
 #: Returned whenever there is no broker to ask. Every money field is null, so
 #: nothing downstream can mistake an unread account for a flat one.
@@ -62,13 +70,11 @@ def live_snapshot(session: str | None = None) -> BookSnapshot:
     import httpx  # noqa: PLC0415
     from fastapi import HTTPException  # noqa: PLC0415
 
-    from apps.api.trade_account import broker_for  # noqa: PLC0415
+    from apps.api.live_account import display_account  # noqa: PLC0415
     from trading.execution.broker import BrokerError  # noqa: PLC0415
 
     try:
-        broker = broker_for(session)
-        funds = broker.funds()
-        positions = broker.positions()
+        account, fresh = display_account(session)
     except (BrokerError, HTTPException, httpx.HTTPError, PermissionError):
         # The four ways this legitimately fails: the adapter refusing, the
         # factory reporting no usable credentials, the network, or the plane
@@ -87,22 +93,55 @@ def live_snapshot(session: str | None = None) -> BookSnapshot:
         # this function already exists to give.
         return no_account()
 
-    equity = funds.available + funds.used
-    exposure = sum((abs(p.quantity * p.average_price) for p in positions), Decimal(0))
-    signed = sum((p.quantity * p.average_price for p in positions), Decimal(0))
+    equity = account.equity
+    exposure = sum(account.held.values(), Decimal(0))
+    marks = _record_marks(equity) if fresh else _last_marks.get("live")
+    pnl = equity - marks.opening_equity if marks else None
 
     return BookSnapshot(
         present=True,
         equity=equity,
-        cash=funds.available,
-        # Peak, drawdown and day P&L need a history this system does not keep
-        # for a live account yet. Null rather than derived from one reading:
-        # a drawdown computed against today's equity is always zero, which
-        # would report every account as being at its high-water mark.
-        peak_equity=None,
-        drawdown=None,
-        day_pnl=None,
-        day_pnl_pct=None,
+        cash=account.cash,
+        # Null until a history exists, never derived from one reading: a
+        # drawdown against today's equity is always zero, which would report
+        # every account as being at its high-water mark.
+        peak_equity=marks.peak_equity if marks else None,
+        drawdown=min(Decimal(0), (equity - marks.peak_equity) / marks.peak_equity)
+        if marks and marks.peak_equity > 0
+        else None,
+        day_pnl=pnl,
+        day_pnl_pct=pnl / marks.opening_equity
+        if marks and pnl is not None and marks.opening_equity > 0
+        else None,
         gross_exposure=(exposure / equity) if equity > 0 else None,
-        net_exposure=(signed / equity) if equity > 0 else None,
+        # The same number: a delivery account cannot be short.
+        net_exposure=(exposure / equity) if equity > 0 else None,
     )
+
+
+#: The marks that go with the cached reading, so the bar does not alternate
+#: between a drawdown and an em dash as the cache serves and refreshes.
+_last_marks: dict[str, AccountMarks | None] = {}
+
+
+def _record_marks(equity: Decimal) -> AccountMarks | None:
+    """Note this balance, and return the ones to compare it with.
+
+    This is what gives the daily-loss limit an opening balance: the first order
+    of the day is too late to start counting from.
+    """
+    from ops.db import optional_connection  # noqa: PLC0415
+    from trading.execution.live_ledger import LiveLedger  # noqa: PLC0415
+
+    marks = None
+    try:
+        with optional_connection() as conn:
+            if conn is not None:
+                marks = LiveLedger(conn).mark_equity(equity, utc_now())
+                conn.commit()
+    except Exception:
+        # A screen without a drawdown is still a screen. The order path reads
+        # the same table itself and refuses when it cannot.
+        logger.exception("the account balance could not be recorded")
+    _last_marks["live"] = marks
+    return marks

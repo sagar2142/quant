@@ -24,6 +24,7 @@ being used to size your next order and you do not know which is right.
 1. **Halt.** The kill switch, via console or API:
    ```
    curl -X POST http://127.0.0.1:8000/kill \
+     -H "Authorization: Bearer $NEUTRON_API_TOKEN" \
      -H 'Content-Type: application/json' \
      -d '{"reason":"reconciliation break","operator":"<you>"}'
    ```
@@ -51,6 +52,22 @@ Work from most likely to least. Each has a distinct signature.
 The corporate-action case is the one most often missed: a 2:1 split doubles the
 broker's share count overnight while ours stays flat, and no order explains it.
 
+## An order in `UNKNOWN`
+
+It was sent and nobody answered. New live orders are refused until it is
+settled, and sending it again is how an account ends up holding double.
+
+1. Press **Reconcile** in the console's order book. If the order reached the
+   exchange today, this finds it there and records what became of it.
+2. If it is from an earlier day the exchange's list no longer shows it. Look in
+   the broker's own order history. If it is there and filled, that is a break:
+   continue with "Resolve".
+3. Only when the broker's history shows it never existed:
+   ```
+   python -m apps.cli.live_account
+   python -m apps.cli.live_account --close-unknown <order id> --reason "<evidence>" --operator <you>
+   ```
+
 ## Resolve
 
 1. Establish which record is correct, with evidence — a contract note, a venue
@@ -61,6 +78,7 @@ broker's share count overnight while ours stays flat, and no order explains it.
 4. Only then release the kill switch:
    ```
    curl -X POST http://127.0.0.1:8000/kill/release \
+     -H "Authorization: Bearer $NEUTRON_API_TOKEN" \
      -H 'Content-Type: application/json' \
      -d '{"reason":"<what it was>","operator":"<you>"}'
    ```

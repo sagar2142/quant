@@ -546,3 +546,49 @@ class TestABurstOfRejectionsCostsOneMint:
         from trading.execution.groww_auth import DAILY_MINT_BUDGET
 
         assert DAILY_MINT_BUDGET < 150
+
+
+class TestRefusedAndUnansweredAreDifferent:
+    """A refused order may be sent again. Resending an unanswered one is how an
+    account ends up holding double (§19)."""
+
+    @pytest.mark.parametrize(
+        "answer",
+        [
+            httpx.Response(503, text="unavailable"),
+            httpx.Response(200, text="<html>"),
+            httpx.Response(200, json={"payload": {}}),
+        ],
+    )
+    def test_a_server_that_did_not_answer_leaves_it_unknown(self, live, answer):
+        from trading.execution.broker import BrokerOutcomeUnknownError
+
+        with pytest.raises(BrokerOutcomeUnknownError):
+            broker(live, lambda _request: answer).submit(an_order(), Decimal(1300))
+
+    def test_a_dropped_connection_leaves_it_unknown(self, live):
+        from trading.execution.broker import BrokerOutcomeUnknownError
+
+        def drop(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("no answer", request=request)
+
+        with pytest.raises(BrokerOutcomeUnknownError):
+            broker(live, drop).submit(an_order(), Decimal(1300))
+
+    def test_a_client_error_is_a_refusal(self, live):
+        from trading.execution.broker import BrokerOutcomeUnknownError
+
+        with pytest.raises(BrokerError, match="HTTP 400") as caught:
+            broker(live, lambda _request: httpx.Response(400, text="margin")).submit(
+                an_order(), Decimal(1300)
+            )
+        assert not isinstance(caught.value, BrokerOutcomeUnknownError)
+
+    def test_the_order_book_carries_the_fill_price(self, live):
+        rows = [
+            {"groww_order_id": "A", "average_fill_price": 1290.5, "filled_quantity": 1},
+            {"groww_order_id": "B", "average_fill_price": 0},
+        ]
+        body = {"payload": {"order_list": rows}}
+        found = broker(live, lambda _request: httpx.Response(200, json=body)).orders()
+        assert [o.average_price for o in found] == [Decimal("1290.5"), None]

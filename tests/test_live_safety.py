@@ -27,7 +27,7 @@ from core.secrets import (
     load_broker_credentials,
     load_market_data_credentials,
 )
-from trading.execution.broker import BrokerError
+from trading.execution.broker import BrokerError, BrokerOutcomeUnknownError
 from trading.execution.orders import Order, TradingMode
 
 A = InstrumentId("NSE:RELIANCE")
@@ -707,3 +707,66 @@ class TestPaperRefusesOnALiveMachine:
 
         _pin_settings(monkeypatch, Settings(env=Environment.DEV, live_enabled=True))
         assert_not_live("the paper trading cycle")
+
+
+class TestKiteRefusedAndUnansweredAreDifferent:
+    """A refused order may be sent again; an unanswered one may not (§19)."""
+
+    @pytest.mark.parametrize("payload", [{"data": {}}, {}])
+    def test_an_acceptance_without_an_id_is_unknown(self, live_env, payload):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(responder(200, payload)).submit(live_order(), Decimal(2900))
+
+    @pytest.mark.parametrize("status", [408, 500, 503])
+    def test_a_server_that_gave_up_is_unknown(self, live_env, status):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(responder(status)).submit(live_order(), Decimal(2900))
+
+    def test_an_unreadable_acceptance_is_unknown(self, live_env):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(lambda _r: httpx.Response(200, text="<html>")).submit(
+                live_order(), Decimal(2900)
+            )
+
+    def test_a_client_error_is_a_refusal(self, live_env):
+        with pytest.raises(BrokerError) as caught:
+            mock_broker(responder(400, {"message": "margin"})).submit(live_order(), Decimal(2900))
+        assert not isinstance(caught.value, BrokerOutcomeUnknownError)
+
+
+class TestKiteHoldings:
+    def test_settled_and_arriving_shares_are_both_held(self, live_env):
+        rows = [
+            {"tradingsymbol": "RELIANCE", "quantity": 10, "t1_quantity": 5, "average_price": 2900},
+            {"tradingsymbol": "NOTMAPPED", "quantity": 3, "average_price": 10},
+            {"tradingsymbol": "RELIANCE", "quantity": 0, "average_price": 1},
+        ]
+        held = mock_broker(responder(200, {"data": rows})).holdings()
+        assert [h.quantity for h in held] == [Decimal(15), Decimal(3)]
+
+    def test_an_unreadable_account_is_an_error(self, live_env):
+        with pytest.raises(BrokerError):
+            mock_broker(responder(503)).holdings()
+        with pytest.raises(BrokerError):
+            mock_broker(exploder).holdings()
+
+
+class TestKiteOrderBookAndFunds:
+    def test_the_book_carries_price_and_fill_separately(self, live_env):
+        base = {"tradingsymbol": "RELIANCE", "transaction_type": "BUY", "quantity": 5}
+        rows = [
+            {**base, "order_id": "A", "price": 2900, "average_price": 2895.5, "status": "COMPLETE"},
+            {**base, "order_id": "B", "price": 0, "average_price": 0, "status": "OPEN"},
+        ]
+        found = mock_broker(responder(200, {"data": rows})).orders()
+        assert [o.average_price for o in found] == [Decimal("2895.5"), None]
+        assert [o.price for o in found] == [Decimal(2900), None]
+
+    def test_funds_are_the_live_balance(self, live_env):
+        data = {"available": {"live_balance": 1000}, "utilised": {"debits": 50}}
+        funds = mock_broker(responder(200, {"data": data})).funds()
+        assert (funds.available, funds.used) == (Decimal(1000), Decimal(50))
+
+    def test_a_missing_balance_is_an_error_and_not_zero(self, live_env):
+        with pytest.raises(BrokerError, match="no available balance"):
+            mock_broker(responder(200, {"data": {}})).funds()

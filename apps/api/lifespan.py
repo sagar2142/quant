@@ -9,10 +9,13 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 
 from fastapi import FastAPI
+
+from apps.api.kill_switch import KillStore
+from trading.risk.engine import RiskEngine
 
 __all__ = ["warm_backends"]
 
@@ -66,3 +69,22 @@ async def warm_backends(app: FastAPI) -> AsyncIterator[None]:  # noqa: ARG001 - 
 
     threading.Thread(target=warm, name="warm-accounts", daemon=True).start()
     yield
+
+
+def lifespan_for(
+    risk: RiskEngine, store: KillStore | None
+) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+    """Startup that restores a recorded halt before the first request.
+
+    Not on a thread, unlike the warm-up: a request answered before the halt is
+    back in force is the one it was meant to stop.
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if store is not None:
+            store.restore(risk)
+        async with warm_backends(app):
+            yield
+
+    return lifespan

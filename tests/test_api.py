@@ -482,7 +482,8 @@ class TestConnectingABrokerDoesNotBlankTheBar:
                 "live trading blocked: env=paper, live_enabled=False. Both must be set (§21)."
             )
 
-        monkeypatch.setattr("apps.api.trade_account.broker_for", refuse)
+        monkeypatch.setattr("apps.api.live_account.broker_for", refuse)
+        monkeypatch.setattr("apps.api.live_account._displayed", {})
 
     def test_the_bar_still_answers(self, harness, monkeypatch):
         """200, not 500. A bar that cannot be fetched is a bar with no state."""
@@ -513,6 +514,9 @@ class TestConnectingABrokerDoesNotBlankTheBar:
         """
         client, _, _ = harness
         self._connected_but_papered(monkeypatch)
+        # The age itself, rather than whatever lake this machine has: on one
+        # with none, there was no staleness to read and nothing to test.
+        monkeypatch.setattr("apps.api.main._lake_staleness", lambda _venue="NSE": 3600.0)
         assert client.get("/vitals").json()["staleness_seconds"] is not None
 
 

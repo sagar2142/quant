@@ -495,3 +495,29 @@ class TestEventBlackout:
         engine = RiskEngine(limits=RiskLimits(event_blackout_days=2))
         assert not self.check_named(engine.check(self.order(2), self.state())).passed
         assert self.check_named(engine.check(self.order(3), self.state())).passed
+
+
+class TestASellIsAsLargeAsABuy:
+    """The multiplier is signed, and a signed notional is under every maximum.
+
+    A sell came out negative, so order size and participation could not fail and
+    gross exposure went down. Three limits, one side of the market.
+    """
+
+    def sell(self, quantity: int, price: int = 100):
+        return RiskEngine().check(
+            order(quantity=Decimal(quantity), multiplier=Decimal(-1), price=Decimal(price)), state()
+        )
+
+    def test_its_notional_is_positive(self):
+        sell = order(multiplier=Decimal(-1))
+        assert sell.notional == Decimal(10_000)
+        assert sell.signed_notional == Decimal(-10_000)
+
+    def test_an_oversized_sell_is_refused(self):
+        verdict = self.sell(6_000)
+        assert not check_named(verdict, "order_notional").passed
+        assert not check_named(verdict, "liquidity").passed
+
+    def test_it_adds_to_gross(self):
+        assert check_named(self.sell(100), "gross_exposure").observed == Decimal("0.01")

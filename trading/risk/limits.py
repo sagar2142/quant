@@ -108,8 +108,13 @@ class ProposedOrder:
 
     @property
     def notional(self) -> Decimal:
-        """Absolute cash value of the order."""
-        return abs(self.quantity) * self.price * self.multiplier
+        """Absolute cash value of the order. Never negative.
+
+        The multiplier is signed, and leaving it unsigned-by-accident here made
+        every sell a negative notional: under any maximum, a negative fraction
+        of ADV, and a reduction in gross. Three limits that could not fail.
+        """
+        return abs(self.quantity * self.multiplier) * self.price
 
     @property
     def signed_notional(self) -> Decimal:

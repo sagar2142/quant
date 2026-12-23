@@ -29,6 +29,7 @@ __all__ = [
     "announced_results",
     "latest_marks",
     "latest_view",
+    "results_ahead",
     "trailing_adv",
 ]
 
@@ -87,9 +88,13 @@ def announced_results(
     function of its inputs. A name the calendar cannot answer for is absent
     rather than zero, and the risk engine reports that as unmeasured.
     """
+    return results_ahead(Path(args.lake) if args.lake else settings.lake)
+
+
+def results_ahead(lake: Path) -> dict[InstrumentId, int]:
+    """Days until each name's announced results, from a calendar still fresh."""
     from data.store.events import EventStore  # noqa: PLC0415
 
-    lake = Path(args.lake) if args.lake else settings.lake
     today = utc_now().date()
     window = EventStore(lake).upcoming(today, within_days=RESULTS_HORIZON, results_only=True)
     if window.observed_at is None or window.age_days > STALE_CALENDAR_DAYS:

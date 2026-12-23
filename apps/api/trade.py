@@ -27,13 +27,12 @@ book at all.
 from __future__ import annotations
 
 from decimal import Decimal
-from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, HTTPException
 
 from apps.api.accounts import SessionCookie
 from apps.api.auth import ReadAccess, WriteAccess
-from apps.api.panel_source import latest_quote
+from apps.api.live_account import read_account
 from apps.api.trade_account import (
     account_funds,
     broker_for,
@@ -44,12 +43,11 @@ from apps.api.trade_account import (
 from apps.api.trade_exposure import (
     INDUSTRY_PREFIX,
     UNCLASSIFIED,
-    cluster_for,
     sector_exposure,
 )
 from apps.api.trade_gates import (
+    credential_gate,
     live_gates,
-    require_armed,
 )
 from apps.api.trade_models import (
     BUY_COST_RATE,
@@ -60,6 +58,7 @@ from apps.api.trade_models import (
     HeldPosition,
     OrderRequest,
     PreviewResponse,
+    ReconcileResponse,
     SubmitResponse,
     TradeStatusResponse,
     WorkingOrder,
@@ -68,13 +67,18 @@ from apps.api.trade_models import (
 from apps.api.trade_options import (
     option_preview,
 )
+from apps.api.trade_risk import Assessment, Priced, assess, price_order, proposed_order
+from apps.api.trade_submit import (
+    cancel_order,
+    order_database,
+    quoted,
+    reconcile_live,
+    submit_order,
+)
 from core.clock import utc_now
-from core.instruments import InstrumentId
+from trading.execution.broker import BrokerError
 from trading.risk.engine import RiskEngine
-from trading.risk.limits import PortfolioState, ProposedOrder
-
-if TYPE_CHECKING:  # pragma: no cover - types only; the runtime import is local
-    pass
+from trading.risk.limits import PortfolioState
 
 __all__ = [
     "INDUSTRY_PREFIX",
@@ -115,118 +119,78 @@ def estimated_costs(notional: Decimal, side: str) -> Decimal:
     return (notional * rate).quantize(Decimal("0.01"))
 
 
-def _preview(request: OrderRequest, risk: RiskEngine) -> PreviewResponse:
-    """Risk verdict and cost for an order, sending nothing."""
-    if request.kind == "OPTION":
-        return option_preview(request, risk)
+def _typed_state(request: OrderRequest, priced: Priced) -> PortfolioState:
+    """An otherwise empty account holding the capital in the request.
 
-    quantity = parse_decimal(request.quantity, "quantity")
-    reference = parse_decimal(request.reference_price, "reference_price")
+    A check of the order in isolation — size, price band, liquidity — and not of
+    concentration or loss, which need holdings and a history. The response says
+    which basis was used, because a concentration check that passes for want of
+    a book must not read as one that passed.
+    """
     equity = parse_decimal(request.equity, "equity")
-    if quantity <= 0:
-        raise HTTPException(status_code=422, detail="quantity must be positive")
-    if reference <= 0:
-        raise HTTPException(status_code=422, detail="reference_price must be positive")
     if equity <= 0:
         raise HTTPException(status_code=422, detail="equity must be positive")
-
-    quote = latest_quote(request.symbol)
-    if quote is None:
-        raise HTTPException(status_code=404, detail=f"{request.symbol.upper()} is not in the panel")
-    instrument_id = InstrumentId(str(quote["instrument_id"]))
-    last_close = Decimal(str(quote["last_close"]))
-
-    # No open positions and no drawdown, because there is no book to read them
-    # from. That makes this a check of the order *in isolation* — size, price
-    # band, liquidity — and not of portfolio concentration, which needs
-    # holdings this system does not have until a broker is connected. Said
-    # plainly rather than assumed: a concentration check that always passes
-    # because it sees an empty book is worse than no check at all.
-    #
-    # The last close and ADV are supplied, so the fat-finger band and the
-    # participation limit are evaluated against real numbers rather than
-    # blocking for want of an input.
-    state = PortfolioState(
+    return PortfolioState(
         equity=equity,
         cash=equity,
         peak_equity=equity,
         day_start_equity=equity,
-        last_prices={instrument_id: last_close},
-        adv={instrument_id: Decimal(str(quote["adv"]))},
+        last_prices={priced.instrument_id: priced.last_close},
+        adv={priced.instrument_id: priced.adv},
     )
-    proposed = ProposedOrder(
-        strategy_id=MANUAL_STRATEGY,
-        instrument_id=instrument_id,
-        quantity=quantity,
-        price=reference,
-        multiplier=Decimal(1) if request.side == "BUY" else Decimal(-1),
-        cluster=cluster_for(instrument_id),
-    )
-    verdict = risk.check(proposed, state)
-    notional = proposed.notional
+
+
+def _account_verdict(
+    priced: Priced, risk: RiskEngine, session: str | None
+) -> tuple[Assessment | None, str]:
+    """The verdict a submit would reach now, or None and why there is not one."""
+    if not credential_gate(session).ready:
+        return None, "no broker connected"
+    now = utc_now()
+    try:
+        account = read_account(broker_for(session))
+        with order_database() as book:
+            # Read only: nothing here is committed, so a preview does not open
+            # the day's loss accounting.
+            ledger = (book.usage(now), book.mark_equity(account.equity, now))
+    except BrokerError as exc:
+        return None, f"the account could not be read, so a submit would be refused: {exc}"
+    except HTTPException as exc:
+        return None, f"a submit would be refused: {exc.detail}"
+    return assess(priced, risk, account, ledger, now), ""
+
+
+def _preview(
+    request: OrderRequest, risk: RiskEngine, session: str | None = None
+) -> PreviewResponse:
+    """Risk verdict and cost for an order, sending nothing."""
+    if request.kind == "OPTION":
+        return option_preview(request, risk)
+
+    priced = price_order(request, quoted(request.symbol))
+    typed = _typed_state(request, priced)
+    found, note = _account_verdict(priced, risk, session)
+    verdict = found.verdict if found else risk.check(proposed_order(priced), typed)
+    notional = priced.notional
     costs = estimated_costs(notional, request.side)
     impact = notional + costs if request.side == "BUY" else costs - notional
 
     return PreviewResponse(
-        symbol=request.symbol.upper(),
-        instrument_id=str(instrument_id),
-        last_close=f"{last_close:.2f}",
+        symbol=priced.symbol,
+        instrument_id=str(priced.instrument_id),
+        last_close=f"{priced.last_close:.2f}",
         kind="EQUITY",
         side=request.side,
-        quantity=str(quantity),
+        quantity=str(priced.quantity),
         notional=f"{notional:.2f}",
         estimated_costs=f"{costs:.2f}",
         cash_impact=f"{impact:.2f}",
         allowed=verdict.allowed,
         breaches=list(verdict.reasons),
         checks=[{"name": c.name, "passed": c.passed, "detail": c.message} for c in verdict.checks],
-    )
-
-
-def _submit(request: OrderRequest, risk: RiskEngine, session: str | None = None) -> SubmitResponse:
-    """Place a live order. Reached only with every gate open."""
-    require_armed(risk, session)
-
-    # Imported here, not at module scope: `KiteBroker.__post_init__` calls
-    # `require_live_permission`, which raises in every non-live environment.
-    # A module-scope import would make this file unimportable in development.
-    from core.orders import OrderType, Side  # noqa: PLC0415
-    from trading.execution.broker import BrokerError  # noqa: PLC0415
-    from trading.execution.orders import Order, TradingMode  # noqa: PLC0415
-
-    quantity = parse_decimal(request.quantity, "quantity")
-    reference = parse_decimal(request.reference_price, "reference_price")
-    quote = latest_quote(request.symbol)
-    if quote is None:
-        raise HTTPException(status_code=404, detail=f"{request.symbol.upper()} is not in the panel")
-    order = Order(
-        strategy_id=MANUAL_STRATEGY,
-        # ISIN-keyed, never the ticker: a symbol can wear more than one ISIN
-        # over its life, and an order against the wrong one is an order in the
-        # wrong security (§1.1).
-        instrument_id=InstrumentId(str(quote["instrument_id"])),
-        side=Side.BUY if request.side == "BUY" else Side.SELL,
-        quantity=quantity,
-        order_type=OrderType.LIMIT if request.order_type == "LIMIT" else OrderType.MARKET,
-        mode=TradingMode.LIVE,
-        decision_time=utc_now(),
-        limit_price=parse_decimal(request.limit_price, "limit_price")
-        if request.limit_price
-        else None,
-    )
-    broker = broker_for(session)
-    try:
-        broker_order_id = broker.submit(order, reference)  # type: ignore[attr-defined]
-    except BrokerError as exc:
-        raise HTTPException(status_code=502, detail=f"broker rejected the order: {exc}") from exc
-
-    return SubmitResponse(
-        order_id=str(order.order_id),
-        broker_order_id=broker_order_id,
-        symbol=request.symbol.upper(),
-        side=request.side,
-        quantity=str(quantity),
-        submitted_at=order.decision_time,
+        basis="account" if found else "typed",
+        note=note,
+        budget_remaining=f"{found.budget_remaining:.2f}" if found else None,
     )
 
 
@@ -250,14 +214,19 @@ def build_trade_router(risk: RiskEngine) -> APIRouter:
         )
 
     @router.post("/preview", response_model=PreviewResponse, dependencies=[ReadAccess])
-    def preview(request: OrderRequest) -> PreviewResponse:
+    def preview(request: OrderRequest, session: SessionCookie = None) -> PreviewResponse:
         """Cost and risk verdict for an order, without sending anything."""
-        return _preview(request, risk)
+        return _preview(request, risk, session)
 
     @router.post("/orders", response_model=SubmitResponse, dependencies=[WriteAccess])
     def submit(request: OrderRequest, session: SessionCookie = None) -> SubmitResponse:
-        """Place a live order. Every gate must be open."""
-        return _submit(request, risk, session)
+        """Place a live order. Every gate open, every limit passed."""
+        return submit_order(request, risk, session)
+
+    @router.post("/reconcile", response_model=ReconcileResponse, dependencies=[WriteAccess])
+    def reconcile(session: SessionCookie = None) -> ReconcileResponse:
+        """Settle unanswered orders and record fills, from the venue's book."""
+        return reconcile_live(session)
 
     @router.get("/orders", response_model=list[WorkingOrder], dependencies=[ReadAccess])
     def orders(session: SessionCookie = None) -> list[WorkingOrder]:
@@ -282,15 +251,6 @@ def build_trade_router(risk: RiskEngine) -> APIRouter:
     @router.delete("/orders/{broker_order_id}", dependencies=[WriteAccess])
     def cancel(broker_order_id: str, session: SessionCookie = None) -> dict[str, str]:
         """Cancel a working order at the venue."""
-        require_armed(risk, session)
-
-        from trading.execution.broker import BrokerError  # noqa: PLC0415
-
-        broker = broker_for(session)
-        try:
-            broker.cancel(broker_order_id)  # type: ignore[attr-defined]
-        except BrokerError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
-        return {"cancelled": broker_order_id}
+        return cancel_order(broker_order_id, risk, session)
 
     return router

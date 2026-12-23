@@ -29,15 +29,22 @@ from core.orders import OrderState, Side
 from trading.execution.orders import Order, TradingMode
 
 __all__ = [
+    "SESSION_NOTIONAL_BUDGET",
     "BrokerAdapter",
     "BrokerCapabilityError",
     "BrokerError",
     "BrokerFill",
     "BrokerFunds",
     "BrokerOrder",
+    "BrokerOutcomeUnknownError",
     "BrokerPosition",
     "PaperBroker",
+    "is_refusal",
 ]
+
+#: Most a live session may transact before refusing everything. A circuit
+#: breaker against a loop that passes every per-order check individually.
+SESSION_NOTIONAL_BUDGET = Decimal(500_000)
 
 
 class BrokerError(RuntimeError):
@@ -61,6 +68,25 @@ class BrokerCapabilityError(BrokerError):
 
     Still an error rather than an empty answer. "Nothing filled" is a claim,
     and reconciliation would believe it (§9, §14.1.5).
+    """
+
+
+def is_refusal(status_code: int) -> bool:
+    """Whether an HTTP status means the venue declined and did nothing.
+
+    408 is the exception among the 4xx: the server gave up waiting, which says
+    nothing about whether it had already acted.
+    """
+    return 400 <= status_code < 500 and status_code != 408  # noqa: PLR2004
+
+
+class BrokerOutcomeUnknownError(BrokerError):
+    """An order was sent and nobody can say whether the venue took it.
+
+    A timeout, a server error, or an acceptance carrying no id. Distinct from a
+    rejection because the two call for opposite responses: a rejected order may
+    be sent again, and resending one of these is how an account ends up holding
+    double (§19). Only the venue's own order book settles it.
     """
 
 
@@ -101,6 +127,9 @@ class BrokerOrder:
     price: Decimal | None
     status: str
     placed_at: str
+    #: Average price of the filled part. None when the venue did not say, which
+    #: is not zero: a fill recorded at a price nobody reported is an invention.
+    average_price: Decimal | None = None
 
     @property
     def pending_quantity(self) -> Decimal:

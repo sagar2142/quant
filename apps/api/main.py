@@ -22,22 +22,23 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import FastAPI
+from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from apps.api.account_book import live_snapshot
 from apps.api.accounts import build_accounts_router, write_settings
 from apps.api.analytics import build_analytics_router
-from apps.api.auth import ReadAccess, WriteAccess
+from apps.api.auth import ReadAccess
 from apps.api.book import DEFAULT_STATE_DIR, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
 from apps.api.drift import build_drift_router
 from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
+from apps.api.kill_switch import KillStore, PostgresKillStore, build_kill_router
 from apps.api.lab import build_lab_router
-from apps.api.lifespan import warm_backends
+from apps.api.lifespan import lifespan_for
 from apps.api.market_phase import market_phase
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
@@ -201,20 +202,10 @@ class VitalsResponse(BaseModel):
     market_holidays_known: bool = False
 
 
-class KillRequest(BaseModel):
-    reason: str = Field(min_length=3, description="Why. Required for review.")
-    operator: str = Field(min_length=1, description="Who. Required for attribution.")
-
-
-class KillResponse(BaseModel):
-    engaged: bool
-    reason: str
-    operator: str
-
-
 def create_app(
     engine: RiskEngine | None = None,
     alerts: AlertRouter | None = None,
+    kill_store: KillStore | None = None,
 ) -> FastAPI:
     """Build the console API.
 
@@ -223,6 +214,8 @@ def create_app(
             API never constructs trading state of its own.
         alerts: Where kill-switch events are announced. The console is never the
             only place a halt is recorded (§12.7).
+        kill_store: Where a halt is remembered across restarts. The served app
+            passes one; without it a halt lasts only as long as the process.
     """
     risk = engine or RiskEngine()
     router = alerts or AlertRouter([ConsoleSink()])
@@ -231,7 +224,7 @@ def create_app(
         title="Neutron ops console",
         version="0.1.0",
         docs_url="/docs",
-        lifespan=warm_backends,
+        lifespan=lifespan_for(risk, kill_store),
     )
 
     # §13.7 binds this to 127.0.0.1, which is necessary and not sufficient. A
@@ -285,6 +278,7 @@ def create_app(
     # holds accounts.
     app.include_router(build_broker_keys_router(write_settings))
     app.include_router(build_trade_router(risk))
+    app.include_router(build_kill_router(risk, router, kill_store))
 
     @app.get("/health", dependencies=[ReadAccess])
     def health() -> dict[str, object]:
@@ -366,35 +360,7 @@ def create_app(
             cycles=snapshot.cycles,
         )
 
-    @app.post("/kill", response_model=KillResponse, dependencies=[WriteAccess])
-    def engage_kill(request: KillRequest) -> KillResponse:
-        """Halt all new orders.
-
-        One of only two mutating endpoints, the other being its release. Both a
-        reason and an operator are required: an unattributed halt with no stated
-        cause cannot be reviewed afterwards, and the same constraint exists in
-        the database and in the engine.
-        """
-        try:
-            risk.engage_kill(request.reason, request.operator)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        router.kill_switch(engaged=True, by=request.operator, reason=request.reason)
-        return KillResponse(engaged=True, reason=request.reason, operator=request.operator)
-
-    @app.post("/kill/release", response_model=KillResponse, dependencies=[WriteAccess])
-    def release_kill(request: KillRequest) -> KillResponse:
-        """Resume trading. Manual only — there is deliberately no auto-release."""
-        try:
-            risk.release_kill(request.operator)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        router.kill_switch(engaged=False, by=request.operator, reason=request.reason)
-        return KillResponse(engaged=False, reason=request.reason, operator=request.operator)
-
     return app
 
 
-app = create_app()
+app = create_app(kill_store=PostgresKillStore())

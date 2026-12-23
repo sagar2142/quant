@@ -330,17 +330,23 @@ def _tail(history: pl.DataFrame) -> tuple[dict[InstrumentId, Decimal], dict[Inst
 
 
 @lru_cache(maxsize=1)
-def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    """`_tail` over the shared panel, computed once per process.
+def _read_tail(
+    fingerprint: tuple[int, str],
+) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+    """`_tail` over one state of the lake.
 
-    **The console polls once a second**, and three endpoints now need these
-    maps. Sorting 3.3M rows per request meant three full sorts per second for a
-    result that cannot change until the lake is re-ingested and the process
-    restarts — the same reasoning that caches `_panel` itself.
+    **The console polls once a second**, and three endpoints need these maps.
+    Sorting 3.4M rows per request meant three full sorts per second for a result
+    that changes once a day. Keyed on the lake as `_read_panel` is: cached on
+    nothing, it went on marking the book at the closes it started with after
+    every ingest, beside a feed light reporting the new session.
     """
-    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
-
+    del fingerprint  # cache identity only
     return _tail(_panel())
+
+
+def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+    return _read_tail(_lake_fingerprint())
 
 
 def _resolve(

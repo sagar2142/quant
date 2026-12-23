@@ -19,16 +19,37 @@ from __future__ import annotations
 from decimal import Decimal
 
 from core.instruments import InstrumentId
-from core.orders import Side
+from core.orders import OrderType, Side
 from trading.execution.broker import BrokerError, BrokerFunds, BrokerOrder, BrokerPosition
+from trading.execution.orders import Order
 
 #: A Groww candle is a six-element array. A row of another shape is skipped
 #: rather than padded: a candle with an invented close is worse than no candle.
 CANDLE_FIELDS = 6
 
+#: Groww's vocabulary. Mapped explicitly so a rename upstream is a failure here
+#: rather than a silently wrong order type.
+_ORDER_TYPES: dict[OrderType, str] = {
+    OrderType.MARKET: "MARKET",
+    OrderType.LIMIT: "LIMIT",
+    OrderType.STOP: "SL_M",
+    OrderType.STOP_LIMIT: "SL",
+}
+
+_SIDES: dict[Side, str] = {Side.BUY: "BUY", Side.SELL: "SELL"}
+
+#: Cash equities. `CNC` is delivery; `MIS` would be intraday and is not offered
+#: here, because an intraday product squares off automatically at the close and
+#: nothing in this system is modelling that.
+SEGMENT_CASH = "CASH"
+PRODUCT_DELIVERY = "CNC"
+VALIDITY_DAY = "DAY"
+
 __all__ = [
     "CANDLE_FIELDS",
+    "SEGMENT_CASH",
     "as_decimal",
+    "order_payload",
     "parse_candles",
     "parse_funds",
     "parse_holdings",
@@ -63,6 +84,30 @@ def as_decimal(value: object) -> Decimal:
         return Decimal(str(value))
     except (ArithmeticError, TypeError, ValueError):
         return Decimal(0)
+
+
+def order_payload(order: Order, symbol: str, exchange: str) -> dict[str, object]:
+    """An order in the shape `/order/create` takes."""
+    # The one float cast on a money value in this module, and it sits at the
+    # JSON boundary where a Decimal cannot go. Lossless for the prices that
+    # exist: json.dumps emits repr(float), the shortest string that
+    # round-trips, so 2400.05 reaches the broker as "2400.05". Verified across
+    # paise-precision INR prices — none altered. The value is Decimal
+    # everywhere up to this line.
+    wire_price = float(order.limit_price) if order.limit_price else 0  # lint: allow-money-float
+    return {
+        "trading_symbol": symbol,
+        "quantity": int(order.quantity),
+        "validity": VALIDITY_DAY,
+        "exchange": exchange,
+        "segment": SEGMENT_CASH,
+        "product": PRODUCT_DELIVERY,
+        "order_type": _ORDER_TYPES[order.order_type],
+        "transaction_type": _SIDES[order.side],
+        # Groww wants a price field even for a market order, where it is
+        # ignored. Sent as 0 rather than omitted, which the API rejects.
+        "price": wire_price,
+    }
 
 
 def parse_positions(rows: list[dict[str, object]], exchange: str) -> list[BrokerPosition]:
@@ -138,6 +183,12 @@ def parse_candles(  # lint: allow-money-float
     return out
 
 
+def _average_price(row: dict[str, object]) -> Decimal | None:
+    """What the filled part traded at. Unfilled orders report zero, not a price."""
+    price = as_decimal(row.get("average_fill_price"))
+    return price if price > 0 else None
+
+
 def parse_orders(rows: list[dict[str, object]], exchange: str) -> list[BrokerOrder]:
     """Today's order book, as Groww reports it."""
     return [
@@ -155,6 +206,7 @@ def parse_orders(rows: list[dict[str, object]], exchange: str) -> list[BrokerOrd
             # the nearest match.
             status=str(row.get("order_status") or row.get("status") or "UNKNOWN"),
             placed_at=str(row.get("created_at") or ""),
+            average_price=_average_price(row),
         )
         for row in rows
     ]
@@ -178,10 +230,8 @@ def parse_funds(body: dict[str, object]) -> BrokerFunds:
     everything, and one sized against a guess trades real money on an invented
     denominator.
     """
-    payload = body.get("payload") if isinstance(body.get("payload"), dict) else body
-    if not isinstance(payload, dict):
-        raise BrokerError(f"Groww returned no margin detail: {body}")
-
+    inner = body.get("payload")
+    payload = inner if isinstance(inner, dict) else body
     equity = payload.get("equity_margin_details")
     block = equity if isinstance(equity, dict) else payload
     # `cnc_balance_available` and `cnc_margin_used` are what Groww actually

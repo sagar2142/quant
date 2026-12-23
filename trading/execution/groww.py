@@ -41,18 +41,22 @@ import httpx
 
 from core.config import settings
 from core.instruments import Instrument, InstrumentId
-from core.orders import OrderType, Side
 from core.secrets import BrokerCredentials
 from trading.execution.broker import (
+    SESSION_NOTIONAL_BUDGET,
     BrokerCapabilityError,
     BrokerError,
     BrokerFill,
     BrokerFunds,
     BrokerOrder,
+    BrokerOutcomeUnknownError,
     BrokerPosition,
+    is_refusal,
 )
 from trading.execution.groww_auth import GrowwAuthError, cached_access_token
 from trading.execution.groww_rows import (
+    SEGMENT_CASH,
+    order_payload,
     parse_candles,
     parse_funds,
     parse_holdings,
@@ -69,26 +73,9 @@ logger = logging.getLogger(__name__)
 GROWW_API_BASE = "https://api.groww.in/v1"
 REQUEST_TIMEOUT_SECONDS = 15.0
 
-#: Groww's vocabulary. Mapped explicitly so a rename upstream is a failure here
-#: rather than a silently wrong order type.
-_ORDER_TYPES: dict[OrderType, str] = {
-    OrderType.MARKET: "MARKET",
-    OrderType.LIMIT: "LIMIT",
-    OrderType.STOP: "SL_M",
-    OrderType.STOP_LIMIT: "SL",
-}
 
-_SIDES: dict[Side, str] = {Side.BUY: "BUY", Side.SELL: "SELL"}
-
-#: Cash equities. `CNC` is delivery; `MIS` would be intraday and is not offered
-#: here, because an intraday product squares off automatically at the close and
-#: nothing in this system is modelling that.
-SEGMENT_CASH = "CASH"
-PRODUCT_DELIVERY = "CNC"
-VALIDITY_DAY = "DAY"
-
-#: A candle row is [epoch, open, high, low, close, volume].
-CANDLE_FIELDS = 6
+class GrowwRejectedError(BrokerError):
+    """Groww answered and said no. Nothing was placed."""
 
 
 @dataclass
@@ -112,7 +99,7 @@ class GrowwBroker:
     credentials: BrokerCredentials
     instruments: dict[InstrumentId, Instrument]
     exchange: str = "NSE"
-    session_notional_budget: Decimal = Decimal(500_000)
+    session_notional_budget: Decimal = SESSION_NOTIONAL_BUDGET
     client: httpx.Client | None = None
     _spent: Decimal = Decimal(0)
     #: The token in use, and when it dies. Minted from the key and secret on
@@ -152,7 +139,9 @@ class GrowwBroker:
             return str(self.credentials.access_token.reveal())
 
         if not self.credentials.api_secret.is_set:
-            raise BrokerError("Groww API secret is not set, so an access token cannot be minted.")
+            raise GrowwRejectedError(
+                "Groww API secret is not set, so an access token cannot be minted."
+            )
         # Process-wide, not per instance: `broker_for` builds an adapter per
         # request, so instance state lives exactly one request.
         try:
@@ -166,7 +155,8 @@ class GrowwBroker:
                 replacing=self._token or None,
             )
         except GrowwAuthError as exc:
-            raise BrokerError(str(exc)) from exc
+            # No token means no request: nothing can have reached the venue.
+            raise GrowwRejectedError(str(exc)) from exc
 
         self._token = minted.token
         self._token_expires = minted.expires_at
@@ -222,11 +212,12 @@ class GrowwBroker:
             self._access_token(force=True)
             return self._call(method, path, json=json, params=params, _retried=True)
         if response.status_code == httpx.codes.UNAUTHORIZED:
-            raise BrokerError(
+            raise GrowwRejectedError(
                 "Groww rejected the credentials. Check the API key and secret in Settings."
             )
         if response.status_code != httpx.codes.OK:
-            raise BrokerError(
+            refused = is_refusal(response.status_code)
+            raise (GrowwRejectedError if refused else BrokerError)(
                 f"Groww {method} {path} returned HTTP {response.status_code}: {response.text[:200]}"
             )
         try:
@@ -277,35 +268,13 @@ class GrowwBroker:
                 f"{self.remaining_budget}; a new budget requires a new process"
             )
 
-        # The one float cast on a money value in this module, and it sits at the
-        # JSON boundary where a Decimal cannot go. Lossless for the prices that
-        # exist: json.dumps emits repr(float), the shortest string that
-        # round-trips, so 2400.05 reaches the broker as "2400.05". Verified
-        # across paise-precision INR prices — none altered. The value is Decimal
-        # everywhere up to this line.
-        wire_price = float(order.limit_price) if order.limit_price else 0  # lint: allow-money-float
-
-        payload: dict[str, object] = {
-            "trading_symbol": self._symbol_for(order.instrument_id),
-            "quantity": int(order.quantity),
-            "validity": VALIDITY_DAY,
-            "exchange": self.exchange,
-            "segment": SEGMENT_CASH,
-            "product": PRODUCT_DELIVERY,
-            "order_type": _ORDER_TYPES[order.order_type],
-            "transaction_type": _SIDES[order.side],
-            # Groww wants a price field even for a market order, where it is
-            # ignored. Sent as 0 rather than omitted, which the API rejects.
-            "price": wire_price,
-        }
-
-        body = self._call("POST", "/order/create", json=payload)
-        payload_out = body.get("payload") if isinstance(body.get("payload"), dict) else body
-        order_id = None
-        if isinstance(payload_out, dict):
-            order_id = payload_out.get("groww_order_id") or payload_out.get("order_id")
+        payload = order_payload(order, self._symbol_for(order.instrument_id), self.exchange)
+        body = self._create(payload)
+        inner = body.get("payload")
+        placed = inner if isinstance(inner, dict) else body
+        order_id = placed.get("groww_order_id") or placed.get("order_id")
         if not order_id:
-            raise BrokerError(f"Groww accepted the order but returned no id: {body}")
+            raise BrokerOutcomeUnknownError(f"Groww accepted the order but returned no id: {body}")
 
         self._spent += notional
         logger.warning(
@@ -316,6 +285,22 @@ class GrowwBroker:
             order_id,
         )
         return str(order_id)
+
+    def _create(self, payload: dict[str, object]) -> dict[str, object]:
+        """Send the order, separating "refused" from "no idea".
+
+        A 4xx is Groww declining. Anything else that is not a readable 200 --
+        a dropped connection, a 5xx, a body that is not JSON -- may have
+        happened after the order was taken.
+        """
+        try:
+            return self._call("POST", "/order/create", json=payload)
+        except GrowwRejectedError:
+            raise
+        except BrokerError as exc:
+            raise BrokerOutcomeUnknownError(
+                f"no usable answer from Groww; the order may or may not exist: {exc}"
+            ) from exc
 
     def cancel(self, broker_order_id: str) -> None:
         """Cancel a working order."""

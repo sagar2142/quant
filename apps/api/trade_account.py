@@ -15,6 +15,7 @@ blocks everything or trades real money on a guess.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from typing import TYPE_CHECKING, Protocol
 
 from fastapi import HTTPException
@@ -35,6 +36,7 @@ if TYPE_CHECKING:  # pragma: no cover - types only; the runtime import is local
         BrokerOrder,
         BrokerPosition,
     )
+    from trading.execution.orders import Order
 
 __all__ = [
     "LiveBroker",
@@ -47,7 +49,7 @@ __all__ = [
 
 
 class LiveBroker(Protocol):
-    """The read surface this module needs from a broker.
+    """The surface the live routes need from a broker.
 
     A protocol rather than the concrete class because `KiteBroker` cannot be
     imported at module scope: its constructor calls `require_live_permission`,
@@ -59,6 +61,12 @@ class LiveBroker(Protocol):
     def orders(self) -> list[BrokerOrder]: ...
 
     def positions(self) -> list[BrokerPosition]: ...
+
+    def holdings(self) -> list[BrokerPosition]: ...
+
+    def submit(self, order: Order, reference_price: Decimal) -> str: ...
+
+    def cancel(self, broker_order_id: str) -> None: ...
 
     def fills_since(self, marker: str | None) -> list[BrokerFill]: ...
 
@@ -105,6 +113,10 @@ def working_orders(session: str | None = None) -> list[WorkingOrder]:
         found = broker_for(session).orders()
     except BrokerError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
+    # Groww has no fills feed, so its order book is where a fill is first seen.
+    from apps.api.trade_submit import sync_quietly  # noqa: PLC0415 - cycle
+
+    sync_quietly(found)
     return [
         WorkingOrder(
             broker_order_id=o.broker_order_id,

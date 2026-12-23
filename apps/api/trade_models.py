@@ -42,6 +42,7 @@ __all__ = [
     "HeldPosition",
     "OrderRequest",
     "PreviewResponse",
+    "ReconcileResponse",
     "SubmitResponse",
     "TradeStatusResponse",
     "WorkingOrder",
@@ -79,6 +80,9 @@ class OrderRequest(BaseModel):
     expiry: str | None = None
     strike: str | None = None
     right: str | None = Field(default=None, pattern="^(CE|PE)$")
+    #: Chosen by the ticket, once per order it means to place. A double click or
+    #: a retried request repeats the key, and the second one is refused.
+    client_order_id: str | None = Field(default=None, pattern="^[A-Za-z0-9-]{8,64}$")
 
 
 class GateStatus(BaseModel):
@@ -117,6 +121,13 @@ class PreviewResponse(BaseModel):
     allowed: bool
     breaches: list[str]
     checks: list[dict[str, object]]
+    #: "account" when judged against the connected broker, which is what a
+    #: submit uses. "typed" when judged against the capital in the request, and
+    #: then nothing about concentration or loss has been checked.
+    basis: str = "typed"
+    #: Why the basis is what it is, or what would stop a submit.
+    note: str = ""
+    budget_remaining: str | None = None
 
 
 class WorkingOrder(BaseModel):
@@ -169,6 +180,20 @@ class SubmitResponse(BaseModel):
     side: str
     quantity: str
     submitted_at: datetime
+    #: False when the exchange has the order and the local record does not.
+    recorded: bool = True
+
+
+class ReconcileResponse(BaseModel):
+    """What comparing against the venue settled, and what it could not."""
+
+    settled: int
+    fills: int
+    #: Filled at the venue with no price reported, so not yet recorded.
+    unpriced: int
+    unresolved: int
+    #: Shares this system bought that the venue does not hold.
+    breaks: list[str]
 
 
 def parse_decimal(raw: str, field: str) -> Decimal:
