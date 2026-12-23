@@ -10,7 +10,7 @@ import pytest
 
 from apps.cli import daily
 from apps.cli.daily import Outcome
-from apps.cli.ingest_delivery import GIVE_UP_AFTER, fetch_range
+from apps.cli.ingest_delivery import GIVE_UP_AFTER, RETRY_WAITS, fetch_range
 from core.clock import UTC, utc_now
 from data.feeds.nse_delivery import DeliveryFormatError, nse_delivery_url, parse_delivery
 from data.store.delivery import DeliveryStore
@@ -87,8 +87,36 @@ class TestIngest:
         assert asked > GIVE_UP_AFTER
 
     def test_an_exchange_saying_no_is_not_asked_a_thousand_times(self, tmp_path):
-        found, asked = self.fetch(tmp_path, lambda _r: httpx.Response(403), days=60)
-        assert (found, asked) == ((0, GIVE_UP_AFTER), GIVE_UP_AFTER)
+        asked = []
+
+        def refuse(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            return httpx.Response(403)
+
+        with pytest.raises(ConnectionError, match="in a row"):
+            self.fetch(tmp_path, refuse, days=60)
+        assert len(asked) == GIVE_UP_AFTER
+
+    def test_a_network_that_comes_back_loses_no_session(self, tmp_path, monkeypatch):
+        waited: list[float] = []
+        monkeypatch.setattr("apps.cli.ingest_delivery.time.sleep", waited.append)
+        asked = []
+
+        def answer(request: httpx.Request) -> httpx.Response:
+            asked.append(request)
+            if len(asked) <= 2:
+                raise httpx.ConnectError("getaddrinfo failed")
+            return httpx.Response(200, content=report(DAY))
+
+        self.fetch(tmp_path, answer, days=1)
+        assert DeliveryStore(tmp_path).sessions() == [DAY]
+        assert [w for w in waited if w] == list(RETRY_WAITS[:2])
+
+    def test_a_holiday_is_not_filled_with_the_day_before(self, tmp_path):
+        """What NSE does on one: the previous session's file, with a 200."""
+        stale = lambda _r: httpx.Response(200, content=report(DAY - timedelta(days=1)))  # noqa: E731
+        assert self.fetch(tmp_path, stale, days=30)[0][0] == 0
+        assert DeliveryStore(tmp_path).sessions() == []
 
     def test_the_address_carries_the_day(self):
         assert nse_delivery_url(DAY).endswith("sec_bhavdata_full_01092026.csv")

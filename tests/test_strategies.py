@@ -410,6 +410,33 @@ class TestVolatilityTarget:
         # A tiny volatility change must not trigger a resize.
         assert first == second
 
+    def test_only_the_window_is_read_and_the_answer_is_the_same(self):
+        """Including across a gap, a late listing and a name that has gone."""
+        rng = np.random.default_rng(7)
+        names = [InstrumentId(f"X:{i}") for i in range(6)]
+        market = view({n: list(100 * np.cumprod(1 + rng.normal(0, 0.02, 200))) for n in names})
+        day = (pl.col("event_time") - T0).dt.total_days()
+        gone = (pl.col("instrument_id") == names[0]) & (day > 90)
+        late = (pl.col("instrument_id") == names[1]) & (day < 170)
+        gap = (pl.col("instrument_id") == names[2]) & day.is_between(150, 155)
+        history = market.history.filter(~(gone | late | gap))
+        market = MarketView(as_of=market.as_of, history=history, universe=market.universe)
+
+        window = market.closes(last=61)
+        assert window["event_time"].to_list() == market.closes()["event_time"].to_list()[-61:]
+        assert names[0] not in window.columns
+
+        prices = market.closes().tail(61).drop("event_time").to_numpy().astype(float)
+        with np.errstate(invalid="ignore"):
+            daily = np.nanmean(prices[1:] / prices[:-1] - 1.0, axis=1)
+        expected = float(np.std(daily, ddof=1) * np.sqrt(252))
+        found = VolatilityTarget(BuyAndHold(), lookback=60).realised_volatility(market)
+        assert found == pytest.approx(expected, rel=1e-12)
+
+    def test_too_little_history_scales_nothing(self):
+        market = view({A: [100.0 + i for i in range(60)]})
+        assert VolatilityTarget(BuyAndHold(), lookback=60).realised_volatility(market) == 0.0
+
     def test_short_lookback_rejected(self):
         with pytest.raises(ValueError, match="noise"):
             VolatilityTarget(BuyAndHold(), lookback=5)

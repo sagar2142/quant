@@ -118,7 +118,7 @@ class VolatilityTarget(Strategy):
         strategy has no access to its own P&L by design (§13) — and because
         market volatility is the thing actually being targeted.
         """
-        closes = view.closes()
+        closes = view.closes(last=self.vol_lookback + 1)
         if closes.is_empty() or closes.height < self.vol_lookback + 1:
             return 0.0
 
@@ -126,7 +126,7 @@ class VolatilityTarget(Strategy):
         if not columns:
             return 0.0
 
-        matrix = closes.select(columns).tail(self.vol_lookback + 1).to_numpy()
+        matrix = closes.select(columns).to_numpy()
         matrix = np.asarray(matrix, dtype=np.float64)
         with np.errstate(divide="ignore", invalid="ignore"):
             returns = matrix[1:] / matrix[:-1] - 1.0
