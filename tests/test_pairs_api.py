@@ -11,9 +11,15 @@ which is why the symbol list is capped and the trial count is stated.
 from __future__ import annotations
 
 import warnings
+from datetime import datetime, timedelta
+from itertools import combinations
 
+import numpy as np
+import polars as pl
 import pytest
 from fastapi.testclient import TestClient
+
+from core.clock import UTC
 
 warnings.filterwarnings("ignore")
 
@@ -26,6 +32,45 @@ def client() -> TestClient:
 
 
 BANKS = "HDFCBANK,ICICIBANK,AXISBANK,KOTAKBANK,SBIN,INDUSINDBK"
+
+#: How many of the six share the trend and nothing else. The rest wander off.
+TIED = 3
+
+
+@pytest.fixture(scope="module", autouse=True)
+def prices():
+    """Six names, three of them tied to one trend.
+
+    These read the lake and asked Yahoo for corporate actions. Without a lake
+    they failed; with one, whether a pair existed at all was up to the market,
+    and a test about tradable pairs could pass by there being none.
+    """
+    rng = np.random.default_rng(7)
+    days = 520
+    trend = np.cumsum(rng.normal(0, 0.012, days))
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    frames = []
+    for index, name in enumerate(BANKS.split(",")):
+        own = rng.normal(0, 0.004, days)
+        if index >= TIED:
+            own = np.cumsum(rng.normal(0, 0.012, days))
+        close = 500.0 * np.exp(trend + own)
+        frames.append(
+            pl.DataFrame(
+                {
+                    "instrument_id": f"NSE:INE{index:03d}A01010",
+                    "symbol": name,
+                    "event_time": [start + timedelta(days=d) for d in range(days)],
+                    **dict.fromkeys(("open", "high", "low", "close"), close),
+                    "volume": 1e6,
+                }
+            )
+        )
+    history = pl.concat(frames)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("apps.api.pairs._panel", lambda _venue: history)
+        patch.setattr("apps.api.pairs.load_actions", lambda _history, _symbols: {})
+        yield
 
 
 class TestPairsScreen:
@@ -61,6 +106,18 @@ class TestPairsScreen:
         for row in rows:
             if row["tradable"]:
                 assert row["cointegrated"]
+
+    def test_the_tied_names_are_found(self, client: TestClient) -> None:
+        """Without this, every test above passes on a screen that finds nothing.
+
+        Not that nothing else is: twelve untied pairs at the five percent level
+        produce a false one now and then, which is what the note is for.
+        """
+        rows = client.get(f"/pairs?symbols={BANKS}&sessions=500").json()["rows"]
+        found = {(r["a"], r["b"]) for r in rows if r["tradable"]}
+        tied = set(combinations(sorted(BANKS.split(",")[:TIED]), 2))
+        assert tied <= found
+        assert len(found) < len(rows) / 2
 
     def test_tradable_pairs_sort_first(self, client: TestClient) -> None:
         rows = client.get(f"/pairs?symbols={BANKS}&sessions=500").json()["rows"]
