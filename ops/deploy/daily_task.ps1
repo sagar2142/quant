@@ -21,6 +21,10 @@ param([switch]$IfNeeded)
 $ErrorActionPreference = "Continue"
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# `python -m` looks in the current folder first, and the paper account is a
+# relative path. Started by hand from anywhere else, this would run other code
+# against other files.
+Set-Location $repo
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 $logDir = Join-Path $repo "logs"
 $log = Join-Path $logDir "daily.log"
@@ -85,6 +89,11 @@ else { Write-Log "start   evening run" }
 #
 # This does not fight a lid close or a deliberate shutdown, and it should not.
 # It covers the idle-sleep case, which is the one that was killing the run.
+#
+# ONLY WHILE PLUGGED IN. On battery, a laptop with Modern Standby drops the
+# request soon after its own idle timeout and sleeps regardless: on 2026-12-24
+# it went ten seconds into the ingest. No setting in this script changes that,
+# so the log says it is a possibility and the catch-up runs finish the job.
 $awakeSignature = @'
 [DllImport("kernel32.dll", SetLastError = true)]
 public static extern uint SetThreadExecutionState(uint esFlags);
@@ -107,6 +116,14 @@ function Start-KeepAwake {
         # should say that was possible.
         Write-Log "WARN    could not hold the machine awake; a sleep will kill this run"
     }
+    try {
+        $onBattery = @(Get-CimInstance Win32_Battery -ErrorAction Stop | Where-Object BatteryStatus -eq 1)
+        if ($onBattery.Count -gt 0) {
+            Write-Log "WARN    on battery: Windows may put the machine to sleep part way; plug it in"
+        }
+    } catch {
+        Write-Log "WARN    could not read the battery: $_"
+    }
 }
 
 function Stop-KeepAwake {
@@ -124,6 +141,9 @@ if (-not (Test-Path $python)) {
 Start-KeepAwake
 Write-Log "start   ingest"
 $env:PYTHONPATH = $repo
+# Python holds back output that goes to a pipe, by the block. Without this the
+# streaming described below begins when the command has already finished.
+$env:PYTHONUNBUFFERED = "1"
 # 2>&1 because the exchanges' failures arrive on stderr and a log missing them
 # would show a clean run that fetched nothing.
 # Streamed, not collected. Assigning the output to a variable holds every

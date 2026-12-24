@@ -10,6 +10,10 @@
 $ErrorActionPreference = "Continue"
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# `python -m` looks in the current folder first, and the paper account is a
+# relative path. Started by hand from anywhere else, this would run other code
+# against other files.
+Set-Location $repo
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 $logDir = Join-Path $repo "logs"
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
