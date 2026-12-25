@@ -30,6 +30,7 @@ def run_probe(command: list[str], timeout: int = 15) -> str:
             [resolved, *command[1:]],
             capture_output=True,
             text=True,
+            errors="replace",
             timeout=timeout,
             check=False,
         )

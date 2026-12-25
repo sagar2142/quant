@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import ClassVar
@@ -10,7 +11,7 @@ import pytest
 
 from apps.cli import heartbeat
 from apps.cli.heartbeat import overdue
-from apps.cli.readiness import M9_SESSIONS, continuity_check
+from apps.cli.readiness import M9_SESSIONS, _run, continuity_check
 from core.calendars import IST
 from engine.accounting import Portfolio
 from trading.paper.state import PaperState, PaperStateStore
@@ -95,3 +96,19 @@ class TestSixWeeksWithoutAGap:
         check = continuity_check(set(self.HELD[:10]), self.HELD[:10])
         assert not check.passed
         assert "only 10" in check.detail
+
+
+class TestTheChecklistReadsItsTools:
+    """It ended in a traceback, having printed nothing, on one tool's banner."""
+
+    @staticmethod
+    def tool(code: str) -> tuple[bool, str]:
+        return _run([sys.executable, "-c", code])
+
+    def test_output_that_is_not_in_the_console_code_page(self):
+        ok, detail = self.tool("import sys; sys.stdout.buffer.write(b'\\x90\\x81 5 kept')")
+        assert ok
+        assert detail.endswith("5 kept")
+
+    def test_a_tool_that_says_nothing(self):
+        assert self.tool("raise SystemExit(3)") == (False, "(no output)")

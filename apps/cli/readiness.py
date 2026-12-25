@@ -47,7 +47,11 @@ def _run(command: list[str]) -> tuple[bool, str]:
             command,
             cwd=REPO,
             capture_output=True,
-            text=True,
+            # Named, because the default is the console's own code page. A tool
+            # that prints one character outside it took the whole checklist
+            # down with an error about decoding.
+            encoding="utf-8",
+            errors="replace",
             timeout=900,
             # A failing check is the answer, not an exception: the checklist
             # reports every result rather than aborting on the first failure.
@@ -55,7 +59,8 @@ def _run(command: list[str]) -> tuple[bool, str]:
         )
     except (subprocess.SubprocessError, OSError) as exc:
         return False, f"could not run: {exc}"
-    return result.returncode == 0, (result.stdout + result.stderr).strip().splitlines()[-1][:80]
+    lines = (result.stdout + result.stderr).strip().splitlines()
+    return result.returncode == 0, lines[-1][:80] if lines else "(no output)"
 
 
 def machine_checks() -> list[Check]:
