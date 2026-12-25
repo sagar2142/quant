@@ -30,6 +30,8 @@ from decimal import Decimal
 import polars as pl
 
 from apps.cli.backtest import build_universe, load_panel, nse_instrument
+from apps.cli.resolve import unlocked
+from apps.cli.resolve_studies import CADENCE_WINDOWS
 from apps.cli.runners import build_runners, sweep_configurations
 from apps.cli.runs import (
     MOMENTUM_TOP_FRACTION,
@@ -147,7 +149,12 @@ def load_market(args: argparse.Namespace) -> tuple[Panel, list[float]] | None:
     Shared by `apps.cli.validate` and `apps.cli.report` so the two can never
     disagree about what was tested. Returns None, having explained why, when
     there is nothing to test.
+
+    A run against a registered hypothesis stops at the end of validation. Every
+    registration sets the final year aside to be looked at once (§5.3), and
+    sixty backtests over it is not once.
     """
+    registered = bool(getattr(args, "hypothesis", None))
     store = PanelStore(args.lake if args.lake is not None else settings.lake, venue=args.venue)
     try:
         history = load_panel(store)
@@ -155,7 +162,10 @@ def load_market(args: argparse.Namespace) -> tuple[Panel, list[float]] | None:
         print(f"{exc}")
         return None
 
-    universe = build_universe(store, args.top)
+    if registered:
+        history = unlocked(history)
+        print("registered hypothesis: the locked final year is left out")
+    universe = build_universe(store, args.top, CADENCE_WINDOWS["val"][1] if registered else None)
     if not universe:
         print("universe is empty — ingest more sessions")
         return None

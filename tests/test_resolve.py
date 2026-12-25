@@ -13,7 +13,7 @@ audit trail the M6/M7 gate exists to protect.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
 import polars as pl
@@ -28,6 +28,7 @@ from apps.cli.resolve import (
     run_study,
     threshold,
 )
+from core.clock import UTC
 from engine.experiments.registry import HypothesisStatus
 from quant.research.factors import Factor
 from tests.test_research import panel
@@ -195,8 +196,6 @@ class TestTheLockedYearStaysLocked:
     def test_a_signal_is_not_scored_on_it(self):
         """It was: every signal was judged on the whole lake, so the year kept
         back for one final look had been looked at by each of them."""
-        from datetime import date
-
         from apps.cli.question import TEST
         from apps.cli.resolve import unlocked
 
@@ -204,6 +203,35 @@ class TestTheLockedYearStaysLocked:
         frame = pl.DataFrame({"event_time": [datetime(d.year, d.month, d.day) for d in days]})
         assert unlocked(frame)["event_time"].max().date() < TEST[0]
         assert unlocked(frame).height == 2
+
+    @pytest.mark.parametrize(("hypothesis", "last_seen"), [("some-id", 0), (None, 1)])
+    def test_nor_is_a_registered_gauntlet_run(self, monkeypatch, hypothesis, last_seen):
+        """Nor may the year choose which names the rest is tested on."""
+        from apps.cli import validate
+
+        days = [datetime(2025, 6, 30, 10, tzinfo=UTC), datetime(2026, 5, 4, 10, tzinfo=UTC)]
+        history = pl.DataFrame({"event_time": days, "instrument_id": "X:A", "symbol": "A"})
+        asked: list[object] = []
+
+        class Engine:
+            def __init__(self, **_: object) -> None: ...
+
+            def run(self, frame: pl.DataFrame, universe: object) -> argparse.Namespace:
+                assert universe == ("X:A",)
+                asked.append(frame["event_time"].max())
+                return argparse.Namespace(equity_curve=pl.DataFrame({"equity": [1.0]}))
+
+        def universe(_store: object, _top: int, until: object) -> tuple[str]:
+            asked.append(until)
+            return ("X:A",)
+
+        monkeypatch.setattr(validate, "load_panel", lambda _: history)
+        monkeypatch.setattr(validate, "build_universe", universe)
+        monkeypatch.setattr(validate, "BacktestEngine", Engine)
+        args = validate.parse_args([])
+        args.hypothesis = hypothesis
+        assert validate.load_market(args) is not None
+        assert asked == [date(2025, 6, 30) if hypothesis else None, days[last_seen]]
 
 
 class TestSizing:

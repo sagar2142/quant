@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 import polars as pl
@@ -61,7 +61,9 @@ def load_panel(store: PanelStore) -> pl.DataFrame:
     return store.view(as_of=as_decision_time(utc_now()))
 
 
-def build_universe(store: PanelStore, top_n: int) -> tuple[InstrumentId, ...]:
+def build_universe(
+    store: PanelStore, top_n: int, until: date | None = None
+) -> tuple[InstrumentId, ...]:
     """Point-in-time universe as of the panel's most recent session.
 
     **Anchored to the last session, not to wall-clock now.** A panel covering
@@ -73,8 +75,12 @@ def build_universe(store: PanelStore, top_n: int) -> tuple[InstrumentId, ...]:
     production run rebalances membership on a schedule via
     `UniverseBuilder.build_schedule`; this CLI is a single-shot inspection tool
     and says so rather than pretending otherwise.
+
+    Args:
+        until: Choose as of the last session on or before this day instead, for
+            a test that may not know anything later.
     """
-    sessions = store.sessions()
+    sessions = [s for s in store.sessions() if until is None or s <= until]
     if not sessions:
         return ()
 
