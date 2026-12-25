@@ -116,12 +116,20 @@ Write-Host "  registered 'neutron-catchup' -- 20:30, 22:00 and 08:30, only if ne
 Write-Host "  registered 'neutron-heartbeat' -- 09:30 and 22:45, speaks only if overdue" -ForegroundColor Green
 Write-Host "  runs on battery, and is not stopped by unplugging"
 if ($Wake) {
-    Write-Host "  wakes the machine at 19:15 (-Wake)"
+    Write-Host "  asks Windows to wake the machine at 19:15 (-Wake)"
+    # Windows has its own switch over the task's, and on a laptop it can be
+    # off. The task then asks and nothing happens, silently.
+    $timers = powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE | Select-String "Power Setting Index: 0x0+$"
+    if (@($timers).Count -gt 0) {
+        Write-Host "  BUT Windows has wake timers turned off, so it will stay asleep." -ForegroundColor Yellow
+        Write-Host "  Allow them under Power Options > Sleep > Allow wake timers," -ForegroundColor Yellow
+        Write-Host "  or leave it plugged in with the lid open." -ForegroundColor Yellow
+    }
 } else {
     Write-Host "  does not wake the machine; a missed run starts when it next wakes"
-    Write-Host "  pass -Wake on a desktop that sleeps but stays plugged in"
+    Write-Host "  pass -Wake for a machine that sleeps but stays plugged in"
 }
-Write-Host "  a run that has started holds the machine awake until it finishes"
+Write-Host "  a run that has started holds the machine awake while it is plugged in"
 Write-Host "  log:    $(Join-Path $repo 'logs\daily.log')"
 Write-Host "  run it: Start-ScheduledTask -TaskName neutron-daily"
 Write-Host "  remove: ops\deploy\install_daily_task.ps1 -Remove"

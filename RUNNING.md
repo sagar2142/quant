@@ -88,7 +88,8 @@ hours later, so that leaves forty-five minutes of slack. `neutron-catchup` runs
 the same job again at 20:30, 22:00 and 08:30, and does nothing if it already
 finished. `neutron-heartbeat` checks at 09:30 and 22:45, and shows a desktop
 notice if prices or the paper account are behind. Add `-Wake` to let the first
-two bring the machine out of sleep. **Leave a laptop plugged in overnight:** on
+two bring the machine out of sleep; Windows must also allow wake timers, and the
+installer says if it does not. **Leave a laptop plugged in overnight:** on
 battery Windows may put it back to sleep part way through a run, and the log
 says so when it starts that way. Every run appends to `logs\daily.log` with its
 exit code, so "did it run last night?" has an answer; a task that fails
