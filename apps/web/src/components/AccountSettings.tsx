@@ -519,7 +519,7 @@ export function AccountSettings({
                 disabled={busy || !account}
                 onClick={() => void storeKeys()}
               >
-                {busy ? "…" : !account ? "Sign in to store" : "Store encrypted"}
+                {busy ? "Storing…" : !account ? "Sign in to store" : "Store encrypted"}
               </button>
             </section>
           )}

@@ -19,8 +19,9 @@
  * cannot discount for it.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { formatPercent } from "../format";
+import { useState } from "react";
+import { formatDay, formatLevel } from "../format";
+import { useApi } from "../useApi";
 
 interface SectorRow {
   industry: string;
@@ -41,25 +42,10 @@ interface SectorBreakdown {
 //: but the number at which "diversified" stops being the right word.
 const CONCENTRATED = 0.25;
 
-export function Sectors({ apiBase = "/api" }: { apiBase?: string }) {
+export function Sectors() {
   const [top, setTop] = useState(100);
-  const [data, setData] = useState<SectorBreakdown | null>(null);
-  const [error, setError] = useState("");
+  const { data, error } = useApi<SectorBreakdown>(`/sectors?top=${top}`);
 
-  const load = useCallback(async () => {
-    setError("");
-    const response = await fetch(`${apiBase}/sectors?top=${top}`);
-    if (!response.ok) {
-      const body = (await response.json().catch(() => ({}))) as { detail?: unknown };
-      setError(typeof body.detail === "string" ? body.detail : `HTTP ${response.status}`);
-      return;
-    }
-    setData((await response.json()) as SectorBreakdown);
-  }, [apiBase, top]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   const largest = data?.rows[0];
 
@@ -74,13 +60,13 @@ export function Sectors({ apiBase = "/api" }: { apiBase?: string }) {
         >
           {[30, 50, 100, 200, 300].map((n) => (
             <option key={n} value={n}>
-              top {n}
+              Top {n}
             </option>
           ))}
         </select>
         <span className="analytics-spacer" />
         {data?.observed_at ? (
-          <span className="text-secondary">classified {data.observed_at}</span>
+          <span className="text-secondary">Classified {formatDay(data.observed_at, true)}</span>
         ) : null}
       </div>
 
@@ -95,13 +81,14 @@ export function Sectors({ apiBase = "/api" }: { apiBase?: string }) {
             <div className="verdict-banner verdict-warn">
               <span className="verdict-word">CONCENTRATED</span>
               <span>
-                {formatPercent(largest.share)} of the top {data.universe} is{" "}
+                {formatLevel(largest.share)} of the top {data.universe} is{" "}
                 {largest.industry}. Correlation clustering, not this, decides the risk
                 limit — but a book drawn from here starts unbalanced.
               </span>
             </div>
           ) : null}
 
+          <div className="scroll-x">
           <table className="grid">
             <thead>
               <tr>
@@ -115,10 +102,10 @@ export function Sectors({ apiBase = "/api" }: { apiBase?: string }) {
               {data.rows.map((row) => (
                 <tr key={row.industry}>
                   <td className={row.industry === "unclassified" ? "text-secondary" : ""}>
-                    {row.industry}
+                    {row.industry === "unclassified" ? "Unclassified" : row.industry}
                   </td>
                   <td className="num mono">{row.names}</td>
-                  <td className="num mono">{formatPercent(row.share)}</td>
+                  <td className="num mono">{formatLevel(row.share)}</td>
                   <td className="sector-bar-cell">
                     <span
                       className={`sector-bar ${row.share >= CONCENTRATED ? "wide" : ""}`}
@@ -129,9 +116,10 @@ export function Sectors({ apiBase = "/api" }: { apiBase?: string }) {
               ))}
             </tbody>
           </table>
+          </div>
 
           <p className="block-note">
-            {formatPercent(data.coverage)} of the top {data.universe} is classified by NSE.
+            {formatLevel(data.coverage)} of the top {data.universe} is classified by NSE.
             The unclassified remainder is not random: a company delisted before the
             classification was observed appears in no current constituent list, so what is
             missing here is weighted toward the names that failed.

@@ -23,6 +23,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { formatDay } from "../format";
+import { cssColour, useThemeTick } from "../theme";
 
 interface OhlcPayload {
   symbol: string;
@@ -64,12 +66,27 @@ export interface ChartProps {
    * old 10% move look smaller than a recent one.
    */
   logScale?: boolean;
-  height?: number;
+  /** Pixels, or "fill" to take whatever the container leaves. */
+  height?: number | "fill";
+}
+
+/** What the plot falls back to before its container has a size. */
+const DEFAULT_HEIGHT = 380;
+
+/**
+ * A bar's own label: "24 Dec 2026", with the time on an intraday one.
+ *
+ * Named months, because "25-12-16" is Christmas 2016 to anyone who writes the
+ * day first, and this market does.
+ */
+function stampOf(date: string): string {
+  const day = formatDay(date, true);
+  return date.includes("T") ? `${day}, ${date.slice(11, 16)}` : day;
 }
 
 /** Fraction of the pane given to volume. */
 const VOLUME_SHARE = 0.22;
-const PADDING = { top: 8, right: 62, bottom: 20, left: 8 };
+const PADDING = { top: 8, right: 64, bottom: 24, left: 12 };
 
 //: Widest a single candle may be drawn, in pixels.
 //:
@@ -111,12 +128,25 @@ const MA_MEANING: Record<number, string> = {
 /** Fewest candles a zoom may show, so the view cannot collapse to nothing. */
 const MIN_VISIBLE = 12;
 
-const UP = "#26a69a";
-const DOWN = "#ef5350";
-const GRID = "#1e2329";
-const AXIS = "#5e6772";
-const CROSSHAIR = "#98a1ac";
-const OVERLAY_COLOURS = ["#4a9eff", "#f0a93b", "#b48ead"];
+//: The moving averages drawn unless the caller asks for others. A constant, so
+//: the default is the same array on every render and nothing is recomputed.
+const DEFAULT_OVERLAYS = [20, 50, 200];
+
+//: One colour per average, in the order they are listed.
+const OVERLAY_TOKENS = ["--series-1", "--series-2", "--series-3"];
+
+/** The theme's colours, read at draw time because a canvas cannot follow CSS. */
+function paint(element: Element) {
+  return {
+    up: cssColour(element, "--profit"),
+    down: cssColour(element, "--loss"),
+    grid: cssColour(element, "--chart-grid"),
+    axis: cssColour(element, "--chart-axis"),
+    crosshair: cssColour(element, "--chart-crosshair"),
+    label: cssColour(element, "--bg-surface"),
+    overlays: OVERLAY_TOKENS.map((token) => cssColour(element, token)),
+  };
+}
 
 function toCandles(payload: OhlcPayload): Candle[] {
   const out: Candle[] = [];
@@ -180,9 +210,9 @@ export function Chart({
   sessions = 0,
   interval = "1d",
   live = false,
-  overlays = [20, 50, 200],
+  overlays = DEFAULT_OVERLAYS,
   logScale = false,
-  height = 380,
+  height = DEFAULT_HEIGHT,
 }: ChartProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -194,7 +224,10 @@ export function Chart({
   //: slides it. Held here rather than derived so the view survives a redraw.
   const [view, setView] = useState<{ from: number; to: number }>({ from: 0, to: 0 });
   const [quote, setQuote] = useState<{ price: number; age: number } | null>(null);
+  const themeTick = useThemeTick();
   const dragRef = useRef<{ x: number; from: number; to: number } | null>(null);
+  //: Whose candles are on screen.
+  const shownRef = useRef("");
 
   useEffect(() => {
     // No symbol, no request. An empty name would ask for `/security//ohlc`,
@@ -207,6 +240,15 @@ export function Chart({
       return;
     }
     let cancelled = false;
+    // A new range or interval of the same name keeps the old picture until the
+    // new one arrives. A new name must not: it would show one company's prices
+    // under another's label.
+    const listing = `${venue}:${symbol}`;
+    if (shownRef.current !== listing) {
+      shownRef.current = listing;
+      setCandles([]);
+      setHover(null);
+    }
     setLoading(true);
     setError("");
     fetch(
@@ -284,7 +326,7 @@ export function Chart({
     // Measured, not assumed. Width already came from the box; height did
     // not, so any disagreement between the two -- a shrunk flex item, a
     // constrained row -- became a canvas drawn outside its own pane.
-    const box = wrap.clientHeight || height;
+    const box = wrap.clientHeight || (height === "fill" ? DEFAULT_HEIGHT : height);
     canvas.height = box * ratio;
     canvas.style.width = `${width}px`;
     canvas.style.height = `${box}px`;
@@ -293,7 +335,8 @@ export function Chart({
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
     ctx.clearRect(0, 0, width, box);
-    ctx.font = "10px ui-monospace, monospace";
+    const colours = paint(canvas);
+    ctx.font = `12px ${cssColour(canvas, "--font-ui")}`;
 
     // Cleared first, then bail. Returning before the clear left the previous
     // interval's candles painted on the canvas: a failed fetch empties
@@ -359,21 +402,22 @@ export function Chart({
     ctx.lineWidth = 1;
     niceTicks(low, high, 5).forEach((tick) => {
       const y = Math.round(toY(tick)) + 0.5;
-      ctx.strokeStyle = GRID;
+      ctx.strokeStyle = colours.grid;
       ctx.beginPath();
       ctx.moveTo(PADDING.left, y);
       ctx.lineTo(width - PADDING.right, y);
       ctx.stroke();
-      ctx.fillStyle = AXIS;
+      ctx.fillStyle = colours.axis;
       ctx.fillText(tick.toFixed(tick >= 1000 ? 0 : 2), width - PADDING.right + 5, y + 3);
     });
 
     // ── volume ─────────────────────────────────────────────────────────────
     const volumeTop = PADDING.top + priceH + 6;
     if (maxVolume > 0) {
+      ctx.globalAlpha = 0.3;
       visible.forEach((candle, k) => {
         const h = (candle.volume / maxVolume) * volumeH;
-        ctx.fillStyle = candle.close >= candle.open ? "#26a69a44" : "#ef535044";
+        ctx.fillStyle = candle.close >= candle.open ? colours.up : colours.down;
         ctx.fillRect(
           toX(from + k) - Math.max(slot * 0.35, 0.5),
           volumeTop + volumeH - h,
@@ -381,12 +425,13 @@ export function Chart({
           h,
         );
       });
+      ctx.globalAlpha = 1;
     }
 
     // ── candles ────────────────────────────────────────────────────────────
     const bodyW = Math.max(slot * 0.66, 1);
     visible.forEach((candle, k) => {
-      const colour = candle.close >= candle.open ? UP : DOWN;
+      const colour = candle.close >= candle.open ? colours.up : colours.down;
       const x = toX(from + k);
       ctx.strokeStyle = colour;
       ctx.fillStyle = colour;
@@ -409,8 +454,8 @@ export function Chart({
 
     // ── moving averages ────────────────────────────────────────────────────
     averages.forEach((series, index) => {
-      ctx.strokeStyle = OVERLAY_COLOURS[index % OVERLAY_COLOURS.length] ?? AXIS;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = colours.overlays[index % colours.overlays.length] ?? colours.axis;
+      ctx.lineWidth = 1.5;
       ctx.beginPath();
       let started = false;
       for (let i = from; i < to; i += 1) {
@@ -431,8 +476,8 @@ export function Chart({
     });
 
     // ── time axis ──────────────────────────────────────────────────────────
-    ctx.fillStyle = AXIS;
-    const labels = Math.max(2, Math.min(8, Math.floor(plotW / 90)));
+    ctx.fillStyle = colours.axis;
+    const labels = Math.max(2, Math.min(8, Math.floor(plotW / 110)));
     for (let k = 0; k < labels; k += 1) {
       const offset = Math.floor((k * (visible.length - 1)) / Math.max(labels - 1, 1));
       const candle = visible[offset];
@@ -441,7 +486,7 @@ export function Chart({
       // twenty candles all reading the same date says nothing.
       const text = candle.date.includes("T")
         ? candle.date.slice(11, 16)
-        : candle.date.slice(2, 10);
+        : formatDay(candle.date, true);
       const w = ctx.measureText(text).width;
       const x = toX(from + offset) - w / 2;
       ctx.fillText(text, Math.min(Math.max(x, 2), width - PADDING.right - w), box - 6);
@@ -450,7 +495,8 @@ export function Chart({
     // ── crosshair ──────────────────────────────────────────────────────────
     if (hover && hover.index >= from && hover.index < to) {
       const x = toX(hover.index);
-      ctx.strokeStyle = CROSSHAIR;
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = colours.crosshair;
       ctx.setLineDash([3, 3]);
       ctx.beginPath();
       ctx.moveTo(Math.round(x) + 0.5, PADDING.top);
@@ -465,19 +511,18 @@ export function Chart({
       // bar being pointed at -- which is the whole action being performed.
       const stamp = candles[hover.index];
       if (stamp) {
-        const text = stamp.date.includes("T")
-          ? stamp.date.replace("T", " ").slice(0, 16)
-          : stamp.date.slice(0, 10);
+        const text = stampOf(stamp.date);
         const w = ctx.measureText(text).width;
         const boxX = Math.min(Math.max(x - w / 2 - 4, 2), width - PADDING.right - w - 8);
-        ctx.fillStyle = CROSSHAIR;
-        ctx.fillRect(boxX, box - PADDING.bottom + 2, w + 8, 14);
-        ctx.fillStyle = GRID;
+        ctx.fillStyle = colours.axis;
+        ctx.fillRect(boxX, box - PADDING.bottom + 3, w + 8, 18);
+        ctx.fillStyle = colours.label;
         ctx.fillText(text, boxX + 4, box - 6);
-        ctx.fillStyle = AXIS;
       }
     }
-  }, [candles, view, hover, averages, height, logScale]);
+    // `themeTick` is what redraws the picture when the theme changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [candles, view, hover, averages, height, logScale, themeTick]);
 
   useEffect(() => {
     draw();
@@ -566,7 +611,7 @@ export function Chart({
     <div className="chart">
       <div className="chart-readout">
         <span className="chart-symbol">{symbol || "—"}</span>
-        <span className="chart-venue">{venue}</span>
+        <span>{venue}</span>
         {quote && (
           <span className="chart-live" title="Delayed vendor quote, never mixed into the candles">
             LTP <b>{quote.price.toFixed(2)}</b>
@@ -575,7 +620,7 @@ export function Chart({
         )}
         {active ? (
           <>
-            <span className="chart-date">{active.date.replace("T", " ").slice(0, 16)}</span>
+            <span className="chart-date">{stampOf(active.date)}</span>
             <span>
               O <b>{active.open.toFixed(2)}</b>
             </span>
@@ -599,12 +644,12 @@ export function Chart({
         ) : (
           <span className="chart-hint">
             {!symbol
-              ? "No symbol selected"
+              ? "Pick a symbol above, or one from the watchlist"
               : loading
-                ? "loading…"
+                ? "Loading…"
                 : error
                   ? error
-                  : "Scroll to zoom · Drag to pan"}
+                  : ""}
           </span>
         )}
         <span className="chart-legend">
@@ -613,14 +658,17 @@ export function Chart({
             // hover. A coloured "MA20" alone tells a reader which line is
             // which and nothing about where it is -- which is the question
             // being asked when someone looks at a moving average.
-            const line = averages[w];
+            const line = averages[i];
             const value = hover ? line?.[hover.index] : line?.[line.length - 1];
             return (
               <span
                 key={w}
-                style={{ color: OVERLAY_COLOURS[i % OVERLAY_COLOURS.length] }}
                 title={`${w}-session simple moving average of the close. Price above it is strength over that window, below it weakness; ${MA_MEANING[w] ?? "a longer window is a slower trend."}`}
               >
+                <span
+                  className="legend-key"
+                  style={{ background: `var(${OVERLAY_TOKENS[i % OVERLAY_TOKENS.length]})` }}
+                />
                 MA{w}
                 {value != null && Number.isFinite(value) ? ` ${value.toFixed(2)}` : ""}
               </span>
@@ -630,8 +678,8 @@ export function Chart({
       </div>
       <div
         ref={wrapRef}
-        className="chart-canvas"
-        style={{ height }}
+        className={height === "fill" ? "chart-canvas fill" : "chart-canvas"}
+        style={height === "fill" ? undefined : { height }}
         onMouseMove={onMove}
         onMouseLeave={() => {
           setHover(null);

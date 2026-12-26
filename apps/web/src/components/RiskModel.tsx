@@ -12,8 +12,9 @@
  * it would flatter the research that produced them.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { formatPercent, formatRatio, signClass } from "../format";
+import { useEffect, useMemo, useState } from "react";
+import { formatLevel, formatPercent, formatRatio, signClass } from "../format";
+import { useApi } from "../useApi";
 
 interface Contribution {
   name: string;
@@ -51,41 +52,23 @@ function camel<T>(value: unknown): T {
   return value as T;
 }
 
-export function RiskModel({ apiBase = "/api" }: { apiBase?: string }) {
+export function RiskModel() {
   const [sessions, setSessions] = useState(756);
   const [benchmark, setBenchmark] = useState("Nifty 50");
   const [benchmarks, setBenchmarks] = useState<string[]>([]);
-  const [result, setResult] = useState<RiskModelResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { data, error, loading } = useApi<unknown>(
+    `/risk/model?sessions=${sessions}&benchmark=${encodeURIComponent(benchmark)}`,
+  );
+  const result = useMemo(() => (data ? camel<RiskModelResult>(data) : null), [data]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(
-        `${apiBase}/risk/model?sessions=${sessions}&benchmark=${encodeURIComponent(benchmark)}`,
-      );
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      setResult(camel<RiskModelResult>(await response.json()));
-    } catch (cause) {
-      setError(String(cause));
-      setResult(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, sessions, benchmark]);
 
   useEffect(() => {
     void (async () => {
-      const response = await fetch(`${apiBase}/benchmarks`);
+      const response = await fetch("/api/benchmarks");
       if (response.ok) setBenchmarks((await response.json()) as string[]);
     })();
-  }, [apiBase]);
+  }, []);
 
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <div className="analytics">
@@ -118,11 +101,11 @@ export function RiskModel({ apiBase = "/api" }: { apiBase?: string }) {
           ))}
         </select>
         <span className="analytics-spacer" />
-        {loading ? <span className="text-secondary">estimating…</span> : null}
       </div>
 
       <div className="analytics-body">
         {error ? <div className="analytics-note text-critical">{error}</div> : null}
+        {loading ? <div className="empty">Estimating, which takes a few seconds…</div> : null}
 
         {result && !result.present ? (
           <div className="empty">{result.note || "Nothing to decompose."}</div>
@@ -146,23 +129,23 @@ export function RiskModel({ apiBase = "/api" }: { apiBase?: string }) {
             <div className="stat-row">
               <div className="stat">
                 <div className="stat-label">total volatility</div>
-                <div className="stat-value">{formatPercent(result.totalVolatility)}</div>
+                <div className="stat-value">{formatLevel(result.totalVolatility)}</div>
               </div>
               <div className="stat">
                 <div className="stat-label">from factors</div>
                 <div className="stat-value">
-                  {formatPercent(result.factorVolatility)}{" "}
+                  {formatLevel(result.factorVolatility)}{" "}
                   <span className="text-secondary">
-                    ({formatPercent(result.factorShare)} of variance)
+                    ({formatLevel(result.factorShare)} of variance)
                   </span>
                 </div>
               </div>
               <div className="stat">
                 <div className="stat-label">specific</div>
                 <div className="stat-value">
-                  {formatPercent(result.specificVolatility)}{" "}
+                  {formatLevel(result.specificVolatility)}{" "}
                   <span className="text-secondary">
-                    ({formatPercent(result.specificShare)} of variance)
+                    ({formatLevel(result.specificShare)} of variance)
                   </span>
                 </div>
               </div>
@@ -191,7 +174,7 @@ export function RiskModel({ apiBase = "/api" }: { apiBase?: string }) {
                 </h3>
                 <div className="buckets">
                   {result.contributions.map((row) => (
-                    <div className="bucket" key={row.name}>
+                    <div className="bucket named" key={row.name}>
                       <span className="bucket-label">{row.name}</span>
                       <div className="bucket-track">
                         <div
@@ -223,7 +206,7 @@ export function RiskModel({ apiBase = "/api" }: { apiBase?: string }) {
                     {result.factorVolatilities.map((row) => (
                       <tr key={row.name}>
                         <td>{row.name}</td>
-                        <td className="right">{formatPercent(row.share)}</td>
+                        <td className="right">{formatLevel(row.share)}</td>
                       </tr>
                     ))}
                   </tbody>

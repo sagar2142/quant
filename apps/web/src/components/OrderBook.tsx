@@ -154,7 +154,7 @@ export function OrderBook() {
           ))}
         </div>
         <button type="button" className="ghost" onClick={() => void refresh()} disabled={busy}>
-          {busy ? "…" : "Refresh"}
+          {busy ? "Refreshing…" : "Refresh"}
         </button>
         <button type="button" className="ghost" onClick={() => void reconcile()} disabled={busy}>
           Reconcile

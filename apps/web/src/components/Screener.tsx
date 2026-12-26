@@ -10,9 +10,10 @@
  * discovery is worse than no screen.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useMemo, useState } from "react";
 import { Th } from "./Th";
-import { formatPercent, formatRatio, signClass } from "../format";
+import { formatLevel, formatPercent, formatRatio, signClass } from "../format";
+import { useApi } from "../useApi";
 
 export interface ScreenRow {
   symbol: string;
@@ -56,44 +57,15 @@ function camel<T>(input: unknown): T {
   return out as T;
 }
 
-export function Screener({
-  apiBase = "/api",
-  onPick,
-}: {
-  apiBase?: string;
-  onPick?: (symbol: string) => void;
-}) {
+export function Screener({ onPick }: { onPick?: (symbol: string) => void }) {
   const [sort, setSort] = useState("liquidity");
   const [limit, setLimit] = useState(25);
   const [stationaryOnly, setStationaryOnly] = useState(false);
-  const [result, setResult] = useState<ScreenResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { data, error, loading } = useApi<unknown>(
+    `/screen?sort=${sort}&limit=${limit}&stationary_only=${stationaryOnly}`,
+  );
+  const result = useMemo(() => (data ? camel<ScreenResult>(data) : null), [data]);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const url =
-        `${apiBase}/screen?sort=${sort}&limit=${limit}` +
-        `&stationary_only=${stationaryOnly}`;
-      const response = await fetch(url);
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `HTTP ${response.status}`);
-      }
-      setResult(camel<ScreenResult>(await response.json()));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-      setResult(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, sort, limit, stationaryOnly]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <div className="analytics">
@@ -124,14 +96,14 @@ export function Screener({
             checked={stationaryOnly}
             onChange={(event) => setStationaryOnly(event.target.checked)}
           />
-          fadeable only
+          Mean-reverting only
         </label>
         <span className="analytics-spacer" />
-        {loading ? <span className="text-secondary">screening…</span> : null}
       </div>
 
       <div className="analytics-body">
         {error ? <div className="analytics-note text-critical">{error}</div> : null}
+        {loading ? <div className="empty">Reading every listed stock…</div> : null}
 
         {result ? (
           <>
@@ -195,7 +167,7 @@ export function Screener({
                       <td className={`right ${signClass(row.windowReturn)}`}>
                         {formatPercent(row.windowReturn)}
                       </td>
-                      <td className="right">{formatPercent(row.annualVolatility)}</td>
+                      <td className="right">{formatLevel(row.annualVolatility)}</td>
                       <td className={`right ${signClass(row.sharpe)}`}>
                         {formatRatio(row.sharpe)}
                       </td>

@@ -140,11 +140,67 @@ export function signClass(value: number | null | undefined): string {
   return value > 0 ? "text-profit" : "text-loss";
 }
 
-/** Feed staleness, in the shortest readable form. */
-export function formatStaleness(seconds: number | null | undefined): string {
+//: The exchange's clock, whatever the computer is set to. "Opens Mon 09:15"
+//: is only right in one time zone.
+const INDIA = "Asia/Kolkata";
+
+/** British English writes "Sept", one letter longer than every other month. */
+function threeLetters(date: string): string {
+  return date.replace("Sept", "Sep");
+}
+
+/** A session date: "24 Dec", or "24 Dec 2026" with the year. */
+export function formatDay(iso: string | null | undefined, year = false): string {
+  if (!iso) return EM_DASH;
+  // Midday, so no time zone can move a bare date onto its neighbour.
+  const when = new Date(`${iso.slice(0, 10)}T12:00:00Z`);
+  if (Number.isNaN(when.getTime())) return EM_DASH;
+  return threeLetters(
+    when.toLocaleDateString("en-GB", {
+      day: "numeric",
+      month: "short",
+      ...(year ? { year: "numeric" } : {}),
+      timeZone: "UTC",
+    }),
+  );
+}
+
+/** A moment in exchange time: "Mon 28 Dec, 19:15". */
+export function formatMoment(iso: string | null | undefined): string {
+  if (!iso) return EM_DASH;
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return EM_DASH;
+  const day = when.toLocaleDateString("en-GB", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    timeZone: INDIA,
+  });
+  return `${threeLetters(day.replace(",", ""))}, ${formatClock(iso)}`;
+}
+
+/** A clock time on the exchange: "09:15". */
+export function formatClock(iso: string | null | undefined): string {
+  if (!iso) return EM_DASH;
+  const when = new Date(iso);
+  if (Number.isNaN(when.getTime())) return EM_DASH;
+  return when.toLocaleTimeString("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: INDIA,
+  });
+}
+
+/** How long something took: "9 min", "45 s", "1 h 5 min". */
+export function formatDuration(seconds: number | null | undefined): string {
   if (isAbsent(seconds)) return EM_DASH;
-  if (seconds < 1) return `${(seconds * 1000).toFixed(0)}ms`;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ${Math.floor(seconds % 60)}s`;
-  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
+  if (seconds < 60) return `${Math.round(seconds)} s`;
+  const minutes = Math.round(seconds / 60);
+  if (minutes < 60) return `${minutes} min`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** "1 session", "3 sessions". */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${count.toLocaleString("en-IN")} ${count === 1 ? one : many}`;
 }

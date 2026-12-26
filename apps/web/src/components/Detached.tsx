@@ -22,6 +22,9 @@
  * This is the pattern every real terminal settles on, because both behaviours
  * are wanted and neither is right all the time.
  *
+ * System is not offered here: it is a place to check and act, not something to
+ * watch beside a chart.
+ *
  * **The desk is remembered, and reopened on request rather than automatically.**
  * A browser only permits `window.open` while it is handling a user gesture, so
  * restoring six windows on page load is not something the page may do by
@@ -29,29 +32,36 @@
  */
 
 import { useCallback, useEffect, useState } from "react";
-import { CommandBar } from "./CommandBar";
+import { plural } from "../format";
+import type { LiveTab, PaperTab, ResearchTab } from "../location";
+import { Finder } from "./Finder";
 import { Icon } from "./Icon";
+import { PaperAccount } from "./PaperAccount";
 import { Popout } from "./Popout";
-import { ResearchDesk, type ResearchTab } from "./ResearchDesk";
-import { SystemPanel } from "./SystemPanel";
+import { Popover } from "./Popover";
+import { ResearchDesk } from "./ResearchDesk";
 import type { ContractTerms } from "./Ticket";
 import { TradeDesk } from "./TradeDesk";
 import { Workspace as ChartWorkspace } from "./Workspace";
 
-export type DetachedKind = "market" | "research" | "trade" | "system";
+export type DetachedKind = "markets" | "research" | "paper" | "live";
 
 export const DETACHED_LABELS: Record<DetachedKind, string> = {
-  market: "Charts",
-  research: "Security",
-  trade: "Trade",
-  system: "System",
+  markets: "Charts",
+  research: "Research",
+  paper: "Paper account",
+  live: "Live trading",
 };
+
+const KINDS = Object.keys(DETACHED_LABELS) as DetachedKind[];
 
 /** Colour-coded link groups, plus "independent". */
 export const LINK_GROUPS = ["", "A", "B", "C"] as const;
 export type LinkGroup = (typeof LINK_GROUPS)[number];
 
-const DESK_KEY = "neutron.desk.v1";
+//: v2: the screens were renamed, and a saved window naming one that no longer
+//: exists would open blank.
+const DESK_KEY = "neutron.desk.v2";
 
 /** What is remembered about a window — never the `Window` itself. */
 interface SavedWindow {
@@ -92,6 +102,8 @@ function DetachedBody({ instance, linkedSymbol, onLinkedSymbol, onLink, onSymbol
   const [ownSymbol, setOwnSymbol] = useState(instance.symbol);
   const [venue, setVenue] = useState(instance.venue);
   const [tab, setTab] = useState<ResearchTab>("security");
+  const [paperTab, setPaperTab] = useState<PaperTab>("overview");
+  const [liveTab, setLiveTab] = useState<LiveTab>("desk");
   const [contract, setContract] = useState<ContractTerms | null>(null);
 
   //: A linked window shows its group's symbol; an independent one shows its
@@ -111,27 +123,36 @@ function DetachedBody({ instance, linkedSymbol, onLinkedSymbol, onLink, onSymbol
 
   return (
     <div className="detached">
-      <CommandBar symbol={symbol} venue={venue} onSymbol={pick} onVenue={setVenue}>
-        <div className="link-picker" title="Link group: windows in the same group follow each other">
-          {LINK_GROUPS.map((group) => (
-            <button
-              key={group || "none"}
-              type="button"
-              className={
-                instance.link === group ? `link-chip link-${group || "none"} on` : `link-chip link-${group || "none"}`
-              }
-              onClick={() => onLink(instance.id, group)}
-              title={group ? `Follow group ${group}` : "Independent"}
-            >
-              {group || "—"}
-            </button>
-          ))}
+      <header className="topbar">
+        <h1>{DETACHED_LABELS[instance.kind]}</h1>
+        {instance.kind !== "paper" && (
+          <Finder symbol={symbol} venue={venue} onSymbol={pick} onVenue={setVenue} />
+        )}
+        <div className="topbar-end">
+          <span className="link-picker" title="Windows in the same group change security together">
+            Link
+            {LINK_GROUPS.map((group) => (
+              <button
+                key={group || "none"}
+                type="button"
+                className={
+                  instance.link === group
+                    ? `link-chip link-${group || "none"} on`
+                    : `link-chip link-${group || "none"}`
+                }
+                aria-pressed={instance.link === group}
+                onClick={() => onLink(instance.id, group)}
+                title={group ? `Follow group ${group}` : "On its own"}
+              >
+                {group || "Off"}
+              </button>
+            ))}
+          </span>
         </div>
-        <span className="detached-kind">{DETACHED_LABELS[instance.kind]}</span>
-      </CommandBar>
+      </header>
 
       <main className="detached-stage">
-        {instance.kind === "market" && <ChartWorkspace onTrade={pick} />}
+        {instance.kind === "markets" && <ChartWorkspace onTrade={pick} />}
 
         {instance.kind === "research" && (
           <ResearchDesk
@@ -140,7 +161,6 @@ function DetachedBody({ instance, linkedSymbol, onLinkedSymbol, onLink, onSymbol
             symbol={symbol}
             venue={venue}
             onSymbol={pick}
-            onVenue={setVenue}
             onTrade={pick}
             onTradeContract={(picked, terms) => {
               pick(picked);
@@ -149,24 +169,21 @@ function DetachedBody({ instance, linkedSymbol, onLinkedSymbol, onLink, onSymbol
           />
         )}
 
-        {instance.kind === "trade" && (
+        {instance.kind === "paper" && (
+          <PaperAccount tab={paperTab} onTab={setPaperTab} onSecurity={pick} />
+        )}
+
+        {instance.kind === "live" && (
           <TradeDesk
+            tab={liveTab}
+            onTab={setLiveTab}
             symbol={symbol}
             onSymbolChange={pick}
             contract={contract}
             onContractChange={setContract}
           />
         )}
-
-        {instance.kind === "system" && <SystemPanel />}
       </main>
-
-      <footer className="statusbar">
-        <span className="mono">{venue}</span>
-        <span className="muted">{symbol || "No security"}</span>
-        {instance.link && <span className={`link-chip link-${instance.link} on`}>{instance.link}</span>}
-        <span className="status-right muted">Detached window</span>
-      </footer>
     </div>
   );
 }
@@ -331,8 +348,8 @@ export function useDetached(): DetachedState {
   };
 }
 
-/** The desk roster: what is open, and how to open more. */
-export function DeskBar({
+/** The menu of windows: open another, bring back the last set, close them. */
+export function WindowsMenu({
   state,
   symbol,
   venue,
@@ -341,44 +358,49 @@ export function DeskBar({
   symbol: string;
   venue: string;
 }) {
-  const kinds: DetachedKind[] = ["market", "research", "trade", "system"];
+  const open = state.instances.length;
   return (
-    <div className="deskbar">
-      <span className="charts-label">Desk</span>
-      {kinds.map((kind) => (
-        <button
-          key={kind}
-          type="button"
-          className="ghost"
-          onClick={() => state.open(kind, symbol, venue)}
-          title={`Open another ${DETACHED_LABELS[kind]} window`}
-        >
-          <Icon name="popout" /> {DETACHED_LABELS[kind]}
-        </button>
-      ))}
-
-      {state.instances.length > 0 && (
+    <Popover
+      label="Windows"
+      className="icon-button"
+      button={<Icon name="windows" />}
+    >
+      {() => (
         <>
-          <span className="muted">
-            {state.instances.length} open
-          </span>
-          <button type="button" className="ghost danger" onClick={state.closeAll}>
-            close all
-          </button>
+          <h2>Open in a new window</h2>
+          <p>For a second screen. Open the same one as often as you like.</p>
+          <div className="pop-grid">
+            {KINDS.map((kind) => (
+              <button
+                key={kind}
+                type="button"
+                className="ghost"
+                onClick={() => state.open(kind, symbol, venue)}
+              >
+                {DETACHED_LABELS[kind]}
+              </button>
+            ))}
+          </div>
+          {open > 0 && (
+            <div className="pop-row">
+              <span className="text-secondary">{plural(open, "window")} open</span>
+              <button type="button" className="ghost danger small" onClick={state.closeAll}>
+                Close all
+              </button>
+            </div>
+          )}
+          {open === 0 && state.savedCount > 0 && (
+            <button type="button" className="ghost" onClick={state.restore}>
+              Reopen the last {plural(state.savedCount, "window")}
+            </button>
+          )}
+          {state.blocked && (
+            <p className="text-warn" role="alert">
+              {state.blocked}
+            </p>
+          )}
         </>
       )}
-
-      {state.instances.length === 0 && state.savedCount > 0 && (
-        <button type="button" className="ghost on" onClick={state.restore}>
-          restore {state.savedCount} window{state.savedCount === 1 ? "" : "s"}
-        </button>
-      )}
-
-      {state.blocked && (
-        <span className="popout-blocked" onClick={state.clearBlocked}>
-          {state.blocked}
-        </span>
-      )}
-    </div>
+    </Popover>
   );
 }

@@ -196,7 +196,7 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
           : "";
     if (!reference) {
       setBusy(false);
-      setMessage(`no price for ${symbol} — it is not in the panel`);
+      setMessage(symbol ? `No price for ${symbol}: it is not in the price history.` : "Choose a symbol first.");
       return;
     }
     try {
@@ -311,7 +311,9 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
               <span className="muted">last close · {quote.as_of}</span>
             </>
           ) : (
-            <span className="muted">no price for {symbol}</span>
+            <span className="muted">
+              {symbol ? `No price for ${symbol}` : "Choose a symbol to see its price"}
+            </span>
           )}
         </div>
 
@@ -369,7 +371,7 @@ export function Ticket({ symbol, onSymbolChange, contract, onContractChange }: T
         )}
 
         <button type="button" className="primary" onClick={runPreview} disabled={busy}>
-          {busy ? "…" : "Preview"}
+          {busy ? "Checking…" : "Preview"}
         </button>
       </div>
 

@@ -11,9 +11,9 @@ So this prints the *loop*, cheapest stage first, and says at each step what
 failing there means. Failure is the expected outcome at most stages, and a tour
 that does not say so teaches the wrong lesson.
 
-The same content is on the console's Tutorial screen. Two surfaces, one
-sequence — a tour that disagreed with the one on screen would be worse than
-having only one.
+The same loop is in the console, under Guide. Two surfaces, one sequence: a tour
+that disagreed with the one on screen would be worse than having only one, so a
+change to a stage here belongs in `apps/web/src/components/Guide.tsx` too.
 """
 
 from __future__ import annotations
@@ -59,18 +59,18 @@ STAGES = (
     Stage(
         3,
         "Score a signal",
-        "~3 min for all 16",
+        "minutes for all of them",
         "Does the idea predict anything? IC at four horizons, quintile buckets,\n"
-        "  turnover, and whether the spread survives the 22bp NSE round trip.",
+        "  turnover, and whether the spread survives the 33bp NSE round trip.",
         "python -m apps.cli.factor --all",
-        "DIES ON COSTS is normal — 12 of 16 do. Kill it here, not after an afternoon.",
+        "DIES ON COSTS is the normal outcome. Kill it here, not after an afternoon.",
     ),
     Stage(
         4,
         "Check for duplicates",
         "~2 seconds",
         "Combining two factors that measure the same thing counts one effect twice.\n"
-        "  The 16-factor library is worth about six independent bets.",
+        "  The library is worth far fewer independent bets than it has factors.",
         "python -m apps.cli.factor --overlap",
         "High overlap is not fatal; it says which factor to drop before combining.",
     ),
@@ -118,7 +118,7 @@ STAGES = (
         "The pre-live checklist, executable: legal and tax position, kill switch\n"
         "  tested, drawdown ladder written while calm, capital you can lose entirely.",
         "python -m apps.cli.readiness",
-        "Nothing trades by default. Four guards stand between this code and an order.",
+        "Several separate locks stand between this code and an order.",
     ),
 )
 
@@ -131,7 +131,7 @@ PRINCIPLES = (
     ),
     (
         "Cheapest question first",
-        "Six seconds, then minutes, then 48 backtests, then six weeks. Running\n"
+        "Minutes, then 48 backtests, then six weeks. Running\n"
         "  them in the wrong order is how a month disappears into one bad idea.",
     ),
     (
@@ -179,7 +179,7 @@ def run(argv: list[str] | None = None) -> int:
 
     print("THE RESEARCH LOOP — cheapest question first")
     print(RULE)
-    print("\n  Most ideas should die at stage 3, for six seconds of work.")
+    print("\n  Most ideas should die at stage 3, for a few minutes of work.")
     print("  Reaching stage 8 with something is the exception, not the plan.")
 
     for stage in STAGES:
@@ -191,7 +191,7 @@ def run(argv: list[str] | None = None) -> int:
 
     print()
     print(RULE)
-    print("  Console: http://127.0.0.1:5173   (Tutorial screen, key 't')")
+    print("  Console: http://127.0.0.1:5173   (Guide)")
     print("  Why it is built this way: python -m apps.cli.tutorial --principles")
     print()
     return 0

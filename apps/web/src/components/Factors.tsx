@@ -11,9 +11,10 @@
  * that under a monotonic bar chart is helping you fool yourself.
  */
 
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Th } from "./Th";
-import { formatPercent, formatRatio, signClass } from "../format";
+import { formatLevel, formatPercent, formatRatio, signClass } from "../format";
+import { useApi } from "../useApi";
 
 export interface HorizonRow {
   horizon: number;
@@ -70,45 +71,23 @@ function barWidth(value: number, buckets: BucketRow[]): string {
   return `${(Math.abs(value) / peak) * 100}%`;
 }
 
-export function Factors({ apiBase = "/api" }: { apiBase?: string }) {
+export function Factors() {
   const [options, setOptions] = useState<FactorOption[]>([]);
   const [factor, setFactor] = useState("momentum_12_1");
   const [horizon, setHorizon] = useState(21);
   const [sessions, setSessions] = useState(0);
-  const [result, setResult] = useState<FactorResult | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
+  const { data, error, loading } = useApi<unknown>(
+    `/factor/${factor}?horizon=${horizon}&sessions=${sessions}`,
+  );
+  const result = useMemo(() => (data ? camel<FactorResult>(data) : null), [data]);
 
   useEffect(() => {
     void (async () => {
-      const response = await fetch(`${apiBase}/factors`);
+      const response = await fetch("/api/factors");
       if (response.ok) setOptions(camel<FactorOption[]>(await response.json()));
     })();
-  }, [apiBase]);
+  }, []);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const response = await fetch(
-        `${apiBase}/factor/${factor}?horizon=${horizon}&sessions=${sessions}`,
-      );
-      if (!response.ok) {
-        const body = (await response.json().catch(() => ({}))) as { detail?: string };
-        throw new Error(body.detail ?? `HTTP ${response.status}`);
-      }
-      setResult(camel<FactorResult>(await response.json()));
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : String(caught));
-      setResult(null);
-    } finally {
-      setLoading(false);
-    }
-  }, [apiBase, factor, horizon, sessions]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
 
   return (
     <div className="analytics">
@@ -145,11 +124,11 @@ export function Factors({ apiBase = "/api" }: { apiBase?: string }) {
           <option value={500}>2y</option>
         </select>
         <span className="analytics-spacer" />
-        {loading ? <span className="text-secondary">scoring…</span> : null}
       </div>
 
       <div className="analytics-body">
         {error ? <div className="analytics-note text-critical">{error}</div> : null}
+        {loading ? <div className="empty">Scoring every session, which takes a few seconds…</div> : null}
 
         {result ? (
           <>
@@ -163,7 +142,7 @@ export function Factors({ apiBase = "/api" }: { apiBase?: string }) {
               </span>
               <span>
                 spread {formatPercent(result.spread)} · turnover{" "}
-                {formatPercent(result.turnover)}/session · net{" "}
+                {formatLevel(result.turnover)}/session · net{" "}
                 {formatPercent(result.netOfCosts)}
               </span>
             </div>
@@ -228,7 +207,7 @@ export function Factors({ apiBase = "/api" }: { apiBase?: string }) {
                     <td className={`right ${h.significant ? "text-profit" : "text-secondary"}`}>
                       {h.tStat.toFixed(2)}
                     </td>
-                    <td className="right">{formatPercent(h.hitRate)}</td>
+                    <td className="right">{formatLevel(h.hitRate)}</td>
                     <td className="right text-secondary">{h.sessions.toLocaleString()}</td>
                   </tr>
                 ))}

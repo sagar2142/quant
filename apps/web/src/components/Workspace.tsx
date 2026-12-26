@@ -207,7 +207,7 @@ function SymbolPicker({ value, venue, onPick }: SymbolPickerProps) {
       <input
         className="symbol-input"
         value={open ? typing : value}
-        placeholder="symbol"
+        placeholder="Symbol"
         onFocus={() => {
           setOpen(true);
           setTyping("");
@@ -342,8 +342,6 @@ export function Workspace({ onTrade }: WorkspaceProps) {
   const visible = state.panels.slice(0, visibleCount(state.layout));
   const shown = full ? visible.filter((panel) => panel.id === full) : visible;
   const columns = full ? 1 : (LAYOUTS.find((l) => l.id === state.layout)?.columns ?? 2);
-  const rows = Math.ceil(shown.length / columns);
-  const paneHeight = Math.max(220, Math.floor((window.innerHeight - 170) / rows));
 
   return (
     <section className="charts" aria-label="Charts">
@@ -481,7 +479,7 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 onClick={() => update(panel.id, { live: !panel.live })}
                 title="Poll a delayed vendor quote for this name"
               >
-                live
+                Live
               </button>
               <button
                 type="button"
@@ -489,11 +487,11 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 onClick={() => update(panel.id, { logScale: !panel.logScale })}
                 title="Logarithmic price axis"
               >
-                log
+                Log scale
               </button>
               {onTrade && (
                 <button type="button" className="ghost" onClick={() => onTrade(panel.symbol)}>
-                  trade
+                  Write an order
                 </button>
               )}
               <button
@@ -572,7 +570,7 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 interval={panel.interval ?? "1d"}
                 logScale={panel.logScale}
                 live={panel.live ?? false}
-                height={full === panel.id ? Math.max(320, window.innerHeight - 150) : paneHeight}
+                height="fill"
               />
             )}
             </article>

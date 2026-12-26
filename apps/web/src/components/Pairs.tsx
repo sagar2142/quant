@@ -112,11 +112,12 @@ export function Pairs({ apiBase = "/api" }: { apiBase?: string }) {
           ))}
         </select>
         <button type="submit" className="primary" disabled={busy}>
-          {busy ? "…" : "Test"}
+          {busy ? "Testing…" : "Test"}
         </button>
       </form>
 
       {error && <div className="analytics-note text-critical">{error}</div>}
+      {busy && !data && <p className="empty">Testing every pair…</p>}
       {data && <div className="analytics-note">{data.note}</div>}
 
       {data && data.rows.length > 0 && (

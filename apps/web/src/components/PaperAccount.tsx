@@ -1,0 +1,555 @@
+/**
+ * The paper account: a strategy traded forward with simulated money —
+ * MASTER_PLAN §M9, §35.
+ *
+ * **It says "simulated" wherever it says rupees.** These figures come from a
+ * notional ten lakh nobody funded. They sit on their own screen, apart from
+ * live trading, because the first question anyone asks of a number in rupees
+ * is whether it is theirs.
+ *
+ * Two books run the same strategy at different paces. Which pace earns more
+ * after costs is a question with a stated length, so the comparison says how
+ * far along it is rather than declaring a leader after a week.
+ */
+
+import { useState } from "react";
+import {
+  directionGlyph,
+  formatDay,
+  formatLevel,
+  formatMoney,
+  formatPercent,
+  formatPnL,
+  formatPrice,
+  plural,
+  signClass,
+} from "../format";
+import type { PaperTab } from "../location";
+import { bookName, equityPoints, type CycleRow, type PaperBook, type PaperBooks } from "../overview";
+import { useApi } from "../useApi";
+import { BacktestCheck } from "./BacktestCheck";
+import { EquityChart } from "./EquityChart";
+import { Th } from "./Th";
+import { Card, Figure, Meter, Page, ReadState, Tabs, type TabEntry } from "./ui";
+
+export const PAPER_TABS: readonly TabEntry<PaperTab>[] = [
+  { id: "overview", label: "Overview", hint: "What each book is worth, and how it got there" },
+  { id: "holdings", label: "Holdings", hint: "What the book holds now" },
+  { id: "trades", label: "Trades", hint: "Every simulated fill" },
+  { id: "check", label: "Backtest check", hint: "Does the simulation match what the backtest promised" },
+  { id: "tax", label: "Tax", hint: "What these trades would owe" },
+];
+
+const COLOURS: Record<string, string> = {
+  main: "var(--series-1)",
+  monthly: "var(--series-2)",
+};
+
+interface Holding {
+  instrument_id: string;
+  symbol: string;
+  quantity: number;
+  average_price: number;
+  last_price: number;
+  market_value: number;
+  unrealised_pnl: number;
+  weight_pct: number;
+}
+
+interface Book {
+  positions: Holding[];
+  cash: number;
+  equity: number;
+  realised_pnl: number;
+  unrealised_pnl: number;
+  fees_paid: number;
+}
+
+interface Fill {
+  session: string;
+  symbol: string;
+  side: string;
+  quantity: string;
+  price: string;
+  costs: string;
+}
+
+interface Tax {
+  years: {
+    year: string;
+    short_term: number;
+    long_term: number;
+    estimated_tax: number;
+    unmatched: number;
+  }[];
+  lots_held: number;
+  turning_long_term: { symbol: string; quantity: number; days_left: number }[];
+  short_term_rate: number;
+  long_term_rate: number;
+  long_term_exempt: number;
+}
+
+export interface PaperAccountProps {
+  tab: PaperTab;
+  onTab: (tab: PaperTab) => void;
+  /** Open a security in Research. */
+  onSecurity: (symbol: string) => void;
+}
+
+export function PaperAccount({ tab, onTab, onSecurity }: PaperAccountProps) {
+  const [book, setBook] = useState("main");
+  const books = useApi<PaperBooks>("/paper/books", 60_000);
+  const names = books.data?.books.map((entry) => entry.book) ?? [];
+
+  return (
+    <div className="deskspace">
+      <Tabs
+        label="Paper account views"
+        tabs={PAPER_TABS}
+        active={tab}
+        onPick={onTab}
+        end={
+          tab !== "check" && names.length > 1 ? (
+            <div className="segmented small" role="group" aria-label="Which book">
+              {names.map((name) => (
+                <button
+                  key={name}
+                  type="button"
+                  className={book === name ? "on" : ""}
+                  aria-pressed={book === name}
+                  onClick={() => setBook(name)}
+                >
+                  {bookName(name)}
+                </button>
+              ))}
+            </div>
+          ) : undefined
+        }
+      />
+      <div className="deskspace-body">
+        <Page>
+          {tab === "overview" && (
+            <>
+              <ReadState read={books} what="the paper books" />
+              {books.data && <OverviewTab books={books.data} book={book} />}
+            </>
+          )}
+          {tab === "holdings" && <HoldingsTab book={book} onSecurity={onSecurity} />}
+          {tab === "trades" && <TradesTab book={book} onSecurity={onSecurity} />}
+          {tab === "check" && <BacktestCheck />}
+          {tab === "tax" && <TaxTab book={book} />}
+        </Page>
+      </div>
+    </div>
+  );
+}
+
+function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
+  const chosen = books.books.find((entry) => entry.book === book);
+  const detail = useApi<Book>(`/paper/book?book=${book}`);
+  const main = useApi<CycleRow[]>("/paper/equity?book=main");
+  const monthly = useApi<CycleRow[]>("/paper/equity?book=monthly");
+
+  if (!chosen) {
+    return (
+      <p className="empty">
+        This book has not traded yet. The evening run starts it, or start one from System, under
+        Evening run.
+      </p>
+    );
+  }
+
+  return (
+    <>
+      <div>
+        <div className="hero">
+          <span className="hero-value num">{formatMoney(chosen.equity, "₹", "indian", 0)}</span>
+          <span className={`hero-change num ${signClass(chosen.last_change)}`}>
+            {formatPnL(chosen.last_change)} {directionGlyph(chosen.last_change)}{" "}
+            {formatPercent(chosen.last_change_pct)}
+            <small> on {formatDay(chosen.last_session)}</small>
+          </span>
+        </div>
+        <p className="prose">
+          Simulated money, traded on real NSE closing prices. No order has reached an exchange.
+        </p>
+      </div>
+
+      {chosen.halted && (
+        <p className="ticket-message text-critical" role="alert">
+          This book is halted: {chosen.halt_reason}
+        </p>
+      )}
+
+      <Card title={bookName(chosen.book)} aside={<code>{chosen.strategy}</code>}>
+        <div className="card-body">
+          <ReadState read={detail} what="this book" />
+          <dl className="stats">
+            <Figure
+              label="Since the start"
+              value={formatPercent(chosen.growth)}
+              note={`${formatDay(chosen.first_session, true)}, ${plural(chosen.cycles, "session")}`}
+              tone={signClass(chosen.growth)}
+            />
+            <Figure
+              label="Banked profit"
+              value={formatPnL(detail.data?.realised_pnl)}
+              note="From shares sold"
+              tone={signClass(detail.data?.realised_pnl)}
+            />
+            <Figure
+              label="Open profit"
+              value={formatPnL(detail.data?.unrealised_pnl)}
+              note="On shares still held"
+              tone={signClass(detail.data?.unrealised_pnl)}
+            />
+            <Figure
+              label="Costs paid"
+              value={formatMoney(chosen.fees_paid)}
+              note="Tax, fees and slippage"
+            />
+            <Figure
+              label="Cash"
+              value={formatMoney(detail.data?.cash, "₹", "indian", 0)}
+              note={
+                detail.data && detail.data.equity > 0
+                  ? `${formatLevel(detail.data.cash / detail.data.equity)} of the book`
+                  : undefined
+              }
+            />
+          </dl>
+        </div>
+      </Card>
+
+      <Card title="Value over time" aside="Close of each session traded">
+        <div className="card-body">
+          <EquityChart
+            height={280}
+            series={[
+              { name: bookName("main"), colour: "var(--series-1)", points: equityPoints(main.data) },
+              {
+                name: bookName("monthly"),
+                colour: "var(--series-2)",
+                points: equityPoints(monthly.data),
+              },
+            ]}
+          />
+          <p className="prose">
+            Dates are spaced by the calendar. A long straight stretch is a period when no session
+            was simulated.
+          </p>
+        </div>
+      </Card>
+
+      {books.books.length > 1 && <Comparison books={books} />}
+    </>
+  );
+}
+
+function Comparison({ books }: { books: PaperBooks }) {
+  const enough = books.shared_sessions >= books.sessions_to_conclude;
+  return (
+    <Card title="Daily or monthly trading">
+      <div className="card-body">
+        <p className="prose">
+          Both books follow the same strategy. One adjusts its holdings every session and the other
+          once a month, to find out whether trading less keeps more after costs. The comparison uses
+          only sessions both have traded.
+        </p>
+        <Meter value={books.shared_sessions} of={books.sessions_to_conclude}>
+          {books.shared_sessions} of {books.sessions_to_conclude} shared sessions.{" "}
+          {enough ? "Long enough to compare." : "Too early to compare."}
+        </Meter>
+      </div>
+      {books.books.some((entry) => entry.shared) && (
+        <div className="card-table">
+          <table>
+            <thead>
+              <tr>
+                <th>Book</th>
+                <th className="num">Growth</th>
+                <th className="num">Worst fall</th>
+                <th className="num">Costs</th>
+              </tr>
+            </thead>
+            <tbody>
+              {books.books.map((entry) => (
+                <ComparisonRow key={entry.book} entry={entry} />
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Card>
+  );
+}
+
+function ComparisonRow({ entry }: { entry: PaperBook }) {
+  return (
+    <tr>
+      <td>
+        <span className="legend">
+          <span>
+            <span className="legend-key" style={{ background: COLOURS[entry.book] }} />
+            {bookName(entry.book)}
+          </span>
+        </span>
+      </td>
+      <td className={`num ${signClass(entry.shared?.growth)}`}>
+        {formatPercent(entry.shared?.growth)}
+      </td>
+      <td className={`num ${signClass(entry.shared?.worst_fall)}`}>
+        {formatPercent(entry.shared?.worst_fall)}
+      </td>
+      <td className="num">{formatMoney(entry.shared?.fees)}</td>
+    </tr>
+  );
+}
+
+/** A symbol that opens its own analysis. */
+function SymbolLink({ symbol, onOpen }: { symbol: string; onOpen: (symbol: string) => void }) {
+  return (
+    <button type="button" className="link" onClick={() => onOpen(symbol)}>
+      {symbol}
+    </button>
+  );
+}
+
+function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: string) => void }) {
+  const read = useApi<Book>(`/paper/book?book=${book}`);
+  const held = read.data;
+  const rows = [...(held?.positions ?? [])].sort((a, b) => b.market_value - a.market_value);
+
+  return (
+    <>
+      <ReadState read={read} what="the holdings" />
+      {held && (
+        <Card
+          title={bookName(book)}
+          aside={`${plural(rows.length, "holding")}, simulated`}
+        >
+          <div className="card-table">
+            <table>
+              <thead>
+                <tr>
+                  <Th>symbol</Th>
+                  <Th className="num">qty</Th>
+                  <Th className="num">avg</Th>
+                  <Th className="num">last</Th>
+                  <th className="num">Value</th>
+                  <th className="num">Share of book</th>
+                  <Th className="num">unrealised</Th>
+                  <th className="num">Gain</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.instrument_id}>
+                    <td>
+                      <SymbolLink symbol={row.symbol} onOpen={onSecurity} />
+                    </td>
+                    <td className="num">{row.quantity.toLocaleString("en-IN")}</td>
+                    <td className="num">{formatPrice(row.average_price)}</td>
+                    <td className="num">{formatPrice(row.last_price)}</td>
+                    <td className="num">{formatMoney(row.market_value, "₹", "indian", 0)}</td>
+                    <td className="num">{formatLevel(row.weight_pct)}</td>
+                    <td className={`num ${signClass(row.unrealised_pnl)}`}>
+                      {formatPnL(row.unrealised_pnl)}
+                    </td>
+                    <td className={`num ${signClass(row.unrealised_pnl)}`}>
+                      {formatPercent(
+                        row.average_price > 0 ? row.last_price / row.average_price - 1 : null,
+                      )}
+                    </td>
+                  </tr>
+                ))}
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="empty">
+                      This book holds only cash.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td colSpan={4}>Cash</td>
+                  <td className="num">{formatMoney(held.cash, "₹", "indian", 0)}</td>
+                  <td className="num">
+                    {formatLevel(held.equity > 0 ? held.cash / held.equity : null)}
+                  </td>
+                  <td colSpan={2} />
+                </tr>
+                <tr>
+                  <td colSpan={4}>Total</td>
+                  <td className="num">{formatMoney(held.equity, "₹", "indian", 0)}</td>
+                  <td className="num">{formatLevel(1)}</td>
+                  <td className={`num ${signClass(held.unrealised_pnl)}`}>
+                    {formatPnL(held.unrealised_pnl)}
+                  </td>
+                  <td />
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function TradesTab({ book, onSecurity }: { book: string; onSecurity: (s: string) => void }) {
+  const read = useApi<Fill[]>(`/paper/fills?book=${book}`);
+  const [filter, setFilter] = useState("");
+  const wanted = filter.trim().toUpperCase();
+  // Newest first: a list of trades is read from the top.
+  const rows = [...(read.data ?? [])]
+    .reverse()
+    .filter((fill) => !wanted || fill.symbol.includes(wanted));
+
+  return (
+    <>
+      <ReadState read={read} what="the trades" />
+      {read.data && (
+        <Card
+          title={`${bookName(book)} trades`}
+          aside={
+            <input
+              value={filter}
+              onChange={(event) => setFilter(event.target.value)}
+              placeholder="Filter by symbol"
+              aria-label="Filter by symbol"
+              spellCheck={false}
+            />
+          }
+        >
+          <div className="card-table">
+            <table>
+              <thead>
+                <tr>
+                  <th>Session</th>
+                  <Th>symbol</Th>
+                  <Th>side</Th>
+                  <Th className="num">qty</Th>
+                  <Th className="num">price</Th>
+                  <th className="num">Value</th>
+                  <Th className="num">costs</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((fill, index) => (
+                  <tr key={`${fill.session}-${fill.symbol}-${fill.side}-${index}`}>
+                    <td>{formatDay(fill.session, true)}</td>
+                    <td>
+                      <SymbolLink symbol={fill.symbol} onOpen={onSecurity} />
+                    </td>
+                    <td>{fill.side === "SELL" ? "Sell" : "Buy"}</td>
+                    <td className="num">{Number(fill.quantity).toLocaleString("en-IN")}</td>
+                    <td className="num">{formatPrice(Number(fill.price))}</td>
+                    <td className="num">
+                      {formatMoney(Number(fill.quantity) * Number(fill.price), "₹", "indian", 0)}
+                    </td>
+                    <td className="num">{formatMoney(Number(fill.costs))}</td>
+                  </tr>
+                ))}
+                {rows.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="empty">
+                      {wanted ? `No trade in a symbol containing ${wanted}.` : "No trades yet."}
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
+    </>
+  );
+}
+
+function TaxTab({ book }: { book: string }) {
+  const read = useApi<Tax>(`/paper/tax?book=${book}`);
+  const tax = read.data;
+  return (
+    <>
+      <ReadState read={read} what="the tax estimate" />
+      {tax && (
+        <>
+          <Card title="If these had been real trades" aside="Estimate, before cess and surcharge">
+            <div className="card-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Financial year</th>
+                    <th className="num">Short-term gain</th>
+                    <th className="num">Long-term gain</th>
+                    <th className="num">Estimated tax</th>
+                    <th className="num">Shares sold with no matching buy</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tax.years.map((year) => (
+                    <tr key={year.year}>
+                      <td>{year.year}</td>
+                      <td className={`num ${signClass(year.short_term)}`}>
+                        {formatPnL(year.short_term)}
+                      </td>
+                      <td className={`num ${signClass(year.long_term)}`}>
+                        {formatPnL(year.long_term)}
+                      </td>
+                      <td className="num">{formatMoney(year.estimated_tax)}</td>
+                      <td className="num">{year.unmatched}</td>
+                    </tr>
+                  ))}
+                  {tax.years.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="empty">
+                        Nothing has been sold, so nothing would be owed.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+            <div className="card-body">
+              <p className="prose">
+                Shares held a year or less are taxed at {formatLevel(tax.short_term_rate, 0)} of the
+                gain. Longer holdings are taxed at {formatLevel(tax.long_term_rate)} above{" "}
+                {formatMoney(tax.long_term_exempt, "₹", "indian", 0)} a year. The oldest shares are
+                treated as sold first. This is an estimate for comparing strategies, not advice.
+              </p>
+            </div>
+          </Card>
+
+          <Card title="Shares about to turn long-term" aside={plural(tax.lots_held, "lot") + " held"}>
+            {tax.turning_long_term.length === 0 ? (
+              <p className="empty">None soon. Selling any of them now is a short-term gain.</p>
+            ) : (
+              <div className="card-table">
+                <table>
+                  <thead>
+                    <tr>
+                      <Th>symbol</Th>
+                      <Th className="num">qty</Th>
+                      <th className="num">Days left</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tax.turning_long_term.map((lot) => (
+                      <tr key={`${lot.symbol}-${lot.days_left}`}>
+                        <td>{lot.symbol}</td>
+                        <td className="num">{lot.quantity.toLocaleString("en-IN")}</td>
+                        <td className="num">{lot.days_left}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+        </>
+      )}
+    </>
+  );
+}

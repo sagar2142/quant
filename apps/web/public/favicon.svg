@@ -15,8 +15,8 @@
 
        The dark plate is drawn in rather than left transparent, so the mark
        keeps its contrast on light browser chrome as well as dark. -->
-  <rect width="32" height="32" rx="7" fill="#0b0d10"/>
-  <g stroke="#4a9eff" stroke-width="5.4" stroke-linecap="round" fill="none">
+  <rect width="32" height="32" rx="7" fill="#17191b"/>
+  <g stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" fill="none">
     <path d="M 7.16 14.3 A 9 9 0 1 1 24.84 14.3"/>
     <path d="M 7.16 17.7 A 9 9 0 1 0 24.84 17.7"/>
   </g>

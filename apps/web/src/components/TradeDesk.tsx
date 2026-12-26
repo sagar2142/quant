@@ -1,5 +1,5 @@
 /**
- * The trading desk — MASTER_PLAN §8, §12.7.
+ * Live trading — MASTER_PLAN §8, §12.7.
  *
  * The ticket and the venue's own book, side by side. They were two screens,
  * which is one more than the task has: you place an order and then you look at
@@ -18,12 +18,20 @@
  * afterwards.
  */
 
-import { useState } from "react";
+import type { LiveTab } from "../location";
 import { Journal } from "./Journal";
 import { Ticket, type ContractTerms } from "./Ticket";
 import { OrderBook } from "./OrderBook";
+import { Tabs, type TabEntry } from "./ui";
+
+export const LIVE_TABS: readonly TabEntry<LiveTab>[] = [
+  { id: "desk", label: "Order desk", hint: "Write an order, and see what the broker holds" },
+  { id: "journal", label: "Journal", hint: "What the fills cost, against what was expected" },
+];
 
 export interface TradeDeskProps {
+  tab: LiveTab;
+  onTab: (tab: LiveTab) => void;
   symbol: string;
   onSymbolChange: (symbol: string) => void;
   contract: ContractTerms | null;
@@ -31,36 +39,19 @@ export interface TradeDeskProps {
 }
 
 export function TradeDesk({
+  tab,
+  onTab,
   symbol,
   onSymbolChange,
   contract,
   onContractChange,
 }: TradeDeskProps) {
-  const [view, setView] = useState<"live" | "journal">("live");
-
   return (
     <div className="deskspace">
-      <nav className="tabstrip" aria-label="Trading views">
-        <button
-          type="button"
-          className={view === "live" ? "tab on" : "tab"}
-          onClick={() => setView("live")}
-          title="Order entry and the venue's book"
-        >
-          Desk
-        </button>
-        <button
-          type="button"
-          className={view === "journal" ? "tab on" : "tab"}
-          onClick={() => setView("journal")}
-          title="What the fills actually cost, against what the model charged"
-        >
-          Journal
-        </button>
-      </nav>
+      <Tabs label="Live trading views" tabs={LIVE_TABS} active={tab} onPick={onTab} />
 
       <div className="deskspace-body">
-        {view === "live" ? (
+        {tab === "desk" ? (
           <div className="desk">
             <section className="desk-ticket" aria-label="Order entry">
               <Ticket

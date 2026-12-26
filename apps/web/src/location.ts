@@ -1,27 +1,57 @@
 /**
  * Where you are, in the URL — MASTER_PLAN §12.9.
  *
- * The console kept its location in component state, so a refresh returned you
- * to the default workspace with the security you were looking at forgotten.
- * On a screen people leave open all day and reload whenever something looks
- * stale, that is not a small annoyance: it loses the thing you had set up.
+ * A refresh, a bookmark and a pasted link all arrive the same way, so the
+ * console rebuilds itself from the address instead of resetting to a default
+ * nobody asked for.
  *
  * **The hash, not the path.** A hash route needs no server rewrite rule, which
  * matters because this is served by Vite in development and by a static bundle
  * in production, and neither should have to learn the console's routes.
  *
- * **The symbol and venue travel in the URL too.** That makes a view shareable
- * and, more usefully here, makes a detached window's address describe exactly
- * what it shows: `#/research/security?symbol=TCS&venue=NSE` is a complete
- * instruction for reconstructing it.
+ * **The symbol and venue travel in the URL too**, which makes an address a
+ * complete instruction: `#/research/security?symbol=TCS`.
+ *
+ * **Old addresses still work.** The screens were renamed, and a bookmark made
+ * before that must not land somewhere arbitrary.
  */
 
-export type Workspace = "market" | "research" | "trade" | "system" | "tutorial";
+export type Workspace =
+  | "today"
+  | "markets"
+  | "research"
+  | "paper"
+  | "live"
+  | "system"
+  | "guide";
 export type AccountView = "none" | "auth" | "settings";
+
+/** The tabs of each workspace that has any, first one being the default. */
+export const TABS = {
+  research: [
+    "security",
+    "screener",
+    "crosssection",
+    "pairs",
+    "sectors",
+    "questions",
+    "factors",
+    "lab",
+    "riskmodel",
+  ],
+  paper: ["overview", "holdings", "trades", "check", "tax"],
+  live: ["desk", "journal"],
+  system: ["evening", "data", "readiness", "limits"],
+} as const;
+
+export type ResearchTab = (typeof TABS.research)[number];
+export type PaperTab = (typeof TABS.paper)[number];
+export type LiveTab = (typeof TABS.live)[number];
+export type SystemTab = (typeof TABS.system)[number];
 
 export interface Location {
   workspace: Workspace;
-  /** Which tab inside Research. */
+  /** Which tab inside the workspace. Empty where it has none. */
   tab: string;
   symbol: string;
   venue: string;
@@ -31,60 +61,63 @@ export interface Location {
   section: string;
 }
 
-const WORKSPACES: Workspace[] = ["market", "research", "trade", "system", "tutorial"];
+const WORKSPACES: Workspace[] = [
+  "today",
+  "markets",
+  "research",
+  "paper",
+  "live",
+  "system",
+  "guide",
+];
+
+//: Addresses from before the screens were renamed.
+const RENAMED: Record<string, string> = {
+  market: "markets",
+  trade: "live/desk",
+  tutorial: "guide",
+  "research/forward": "paper/check",
+};
 
 export const DEFAULT_LOCATION: Location = {
-  workspace: "market",
-  tab: "security",
+  workspace: "today",
+  tab: "",
   symbol: "",
   venue: "NSE",
   account: "none",
   section: "profile",
 };
 
+/** The tab to open: the one asked for if the workspace has it, else its first. */
+export function tabFor(workspace: Workspace, asked: string | undefined): string {
+  const tabs: readonly string[] = workspace in TABS ? TABS[workspace as keyof typeof TABS] : [];
+  if (asked && tabs.includes(asked)) return asked;
+  return tabs[0] ?? "";
+}
+
 /** Parse `#/research/security?symbol=TCS&venue=NSE` into a location. */
 export function readLocation(hash: string = window.location.hash): Location {
   const raw = hash.replace(/^#\/?/, "");
   if (!raw) return { ...DEFAULT_LOCATION };
 
-  const [path, query = ""] = raw.split("?");
-  const parts = (path ?? "").split("/").filter(Boolean);
+  const [path = "", query = ""] = raw.split("?");
+  const current = RENAMED[path] ?? path;
+  const [head = "", second] = current.split("/").filter(Boolean);
   const params = new URLSearchParams(query);
-
-  const head = parts[0] ?? "";
   const venue = (params.get("venue") ?? "NSE").toUpperCase();
   const symbol = (params.get("symbol") ?? "").toUpperCase();
+  const base = { ...DEFAULT_LOCATION, symbol, venue };
 
   // The account surfaces are routes of their own, so signing in or opening
   // settings survives a refresh rather than dropping you back on the console.
-  if (head === "settings") {
-    return {
-      ...DEFAULT_LOCATION,
-      account: "settings",
-      section: parts[1] ?? "profile",
-      symbol,
-      venue,
-    };
-  }
-  if (head === "signin") {
-    return { ...DEFAULT_LOCATION, account: "auth", symbol, venue };
-  }
+  if (head === "settings") return { ...base, account: "settings", section: second ?? "profile" };
+  if (head === "signin") return { ...base, account: "auth" };
 
-  const workspace = WORKSPACES.includes(head as Workspace) ? (head as Workspace) : "market";
-  return {
-    workspace,
-    // Only Research has tabs, so a second path segment anywhere else is
-    // meaningless and is dropped. Without this an unrecognised address like
-    // `#/garbage/nonsense` normalised to `market` while quietly keeping
-    // `nonsense` as the tab — the same URL then read back differently than it
-    // was written, which is the sort of thing that makes a back button behave
-    // unpredictably.
-    tab: workspace === "research" ? (parts[1] ?? "security") : "security",
-    symbol,
-    venue,
-    account: "none",
-    section: "profile",
-  };
+  // An address nobody recognises opens Today, with nothing carried over from
+  // it. Keeping part of a bad address would make the same link read back
+  // differently from how it was written.
+  const workspace = WORKSPACES.includes(head as Workspace) ? (head as Workspace) : "today";
+  return { ...base, workspace, tab: tabFor(workspace, second) };
 }
 
 /** Render a location back into a hash. */
@@ -99,8 +132,7 @@ export function writeLocation(location: Location): string {
   let path: string;
   if (location.account === "settings") path = `settings/${location.section}`;
   else if (location.account === "auth") path = "signin";
-  else if (location.workspace === "research") path = `research/${location.tab}`;
-  else path = location.workspace;
+  else path = location.tab ? `${location.workspace}/${location.tab}` : location.workspace;
 
   return `#/${path}${query ? `?${query}` : ""}`;
 }

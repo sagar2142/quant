@@ -97,8 +97,12 @@ if ($busy -and -not $WebOnly) {
 Write-Host ""
 Write-Host "  API      http://127.0.0.1:$Port" -ForegroundColor Cyan
 Write-Host "  Console  http://127.0.0.1:5173" -ForegroundColor Cyan
-if (-not $env:NEUTRON_API_TOKEN) {
-    Write-Host "  NEUTRON_API_TOKEN unset — reads work, mutations return 503" -ForegroundColor DarkGray
+# The API and the console's proxy both read the token from .env, so that is
+# where to look. Checking the shell alone reported a configured token as unset.
+$tokenInFile = (Test-Path ".env") -and
+    (Select-String -Path ".env" -Pattern '^\s*NEUTRON_API_TOKEN\s*=\s*\S' -Quiet)
+if (-not $env:NEUTRON_API_TOKEN -and -not $tokenInFile) {
+    Write-Host "  NEUTRON_API_TOKEN unset — reads work, stopping trading and sending orders do not" -ForegroundColor DarkGray
 }
 Write-Host ""
 

@@ -1,5 +1,5 @@
 /**
- * The account control in the rail — MASTER_PLAN §13.7.
+ * The account control in the sidebar — MASTER_PLAN §13.7.
  *
  * Just the button and its menu. The work moved out: `AuthPage` is where you
  * sign in, `AccountSettings` is where preferences and broker keys live, and
@@ -42,7 +42,7 @@ export function AccountPanel({ status, onAction }: AccountPanelProps) {
   if (!status) {
     return (
       <div className="account">
-        <span className="account-offline">offline</span>
+        <span className="account-offline">Accounts unavailable</span>
       </div>
     );
   }
@@ -80,7 +80,18 @@ export function AccountPanel({ status, onAction }: AccountPanelProps) {
   );
 }
 
-/** Reads `/account/status`, and re-reads it on demand. */
+//: How long the console waits for an answer about who is signed in before it
+//: opens without one. A cloud database can take seconds to wake, and nothing on
+//: the first screen depends on the answer.
+const PATIENCE_MS = 1500;
+
+/**
+ * Reads `/account/status`, and re-reads it on demand.
+ *
+ * `resolved` turns true when the answer arrives **or when the wait is over**,
+ * so a slow account database delays the console by a moment instead of holding
+ * it shut.
+ */
 export function useAccount() {
   const [status, setStatus] = useState<AccountStatus | null>(null);
   const [resolved, setResolved] = useState(false);
@@ -103,6 +114,8 @@ export function useAccount() {
 
   useEffect(() => {
     void refresh();
+    const timer = window.setTimeout(() => setResolved(true), PATIENCE_MS);
+    return () => window.clearTimeout(timer);
   }, [refresh]);
 
   const signOut = useCallback(async () => {
