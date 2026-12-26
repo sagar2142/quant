@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from apps.cli import ingest_delivery, ingest_fo, ingest_indices, ingest_nse
+from apps.cli import ingest_delivery, ingest_fo, ingest_holidays, ingest_indices, ingest_nse
 from core.clock import utc_now
 from core.config import settings
 from data.store.delivery import DeliveryStore
@@ -324,8 +324,9 @@ def run(argv: list[str] | None = None) -> int:
     now = utc_now()
 
     feeds = [f for f in FEEDS if args.only is None or f.name in args.only]
+    calendar = ingest_holidays.expected_sessions(lake, update=not args.dry_run)
     plans = [
-        plan_feed(feed, held_sessions(feed, lake), now, max_catchup_days=args.max_catchup_days)
+        plan_feed(feed, held_sessions(feed, lake), now, calendar, args.max_catchup_days)
         for feed in feeds
     ]
 

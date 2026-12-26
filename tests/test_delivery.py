@@ -131,6 +131,7 @@ class TestTheEveningRun:
         monkeypatch.setattr(daily, "plan_feed", lambda *_a, **_k: due)
         monkeypatch.setattr(daily, "run_plan", failed)
         monkeypatch.setattr(daily, "_run_cadenced", lambda *_: None)
+        monkeypatch.setattr(daily.ingest_holidays, "refresh", lambda _lake: True)
         return daily.run(["--only", name, "--lake", str(tmp_path)])
 
     def test_it_does_not_hold_up_the_paper_cycle(self, monkeypatch, tmp_path):

@@ -23,6 +23,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from apps.cli.daily import held_sessions
+from apps.cli.ingest_holidays import expected_sessions
+from core.calendars import SessionCalendar
 from core.clock import utc_now
 from core.config import settings
 from ops.schedule import feed_named, latest_due_session
@@ -33,9 +35,14 @@ __all__ = ["overdue", "run"]
 REPO = Path(__file__).resolve().parents[2]
 
 
-def overdue(newest: date | None, store: PaperStateStore, now: datetime) -> list[str]:
+def overdue(
+    newest: date | None,
+    store: PaperStateStore,
+    now: datetime,
+    calendar: SessionCalendar | None = None,
+) -> list[str]:
     """What should have happened by now and has not. Empty when all is well."""
-    due = latest_due_session(feed_named("nse"), now)
+    due = latest_due_session(feed_named("nse"), now, calendar)
     if due is None:
         return []
     late = []
@@ -61,7 +68,12 @@ def run(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     held = held_sessions(feed_named("nse"), settings.lake)
-    late = overdue(max(held, default=None), PaperStateStore(args.state_dir), utc_now())
+    late = overdue(
+        max(held, default=None),
+        PaperStateStore(args.state_dir),
+        utc_now(),
+        expected_sessions(settings.lake),
+    )
     if not late:
         print("up to date")
         return 0
