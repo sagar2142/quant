@@ -34,6 +34,7 @@ import platform
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from ops.gpu import GpuDevice, gpu_devices
 from ops.probe import run_probe
@@ -185,7 +186,10 @@ def _memory() -> tuple[int | None, int | None]:
         if system == "Windows":
             status = _MemoryStatusEx()
             status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            # Looked up by name: the attribute does not exist on Linux, and the
+            # type checker there is right to say so.
+            windll: Any = getattr(ctypes, "windll", None)
+            if windll and windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
                 return int(status.ullTotalPhys), int(status.ullAvailPhys)
             return None, None
         if system == "Linux":

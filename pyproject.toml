@@ -187,6 +187,9 @@ markers = [
     "regression: golden-number backtest regression (§14.5)",
 ]
 filterwarnings = ["error::DeprecationWarning"]
+# Some versions of the plugin warn when this is unset, and the line above makes
+# that an error before a single test is collected.
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 branch = true
