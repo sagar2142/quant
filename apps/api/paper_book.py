@@ -27,9 +27,10 @@ from fastapi import APIRouter
 from apps.api.auth import ReadAccess
 from apps.api.book import DEFAULT_STATE_DIR, BookResponse, PositionRow, _empty_book
 from apps.api.panel_source import _clusters_for, _latest_marks, _symbol_map
+from apps.api.paper_books import MAIN_BOOK, book_store
 from apps.api.paper_status import PaperStatus, paper_status_of
 from core.instruments import InstrumentId
-from trading.paper.state import PaperStateStore, StateCorruptError
+from trading.paper.state import StateCorruptError
 
 __all__ = ["build_paper_router"]
 
@@ -43,9 +44,9 @@ def build_paper_router(marks_source: object | None = None) -> APIRouter:
     router = APIRouter(tags=["paper"])
 
     @router.get("/paper/book", response_model=BookResponse, dependencies=[ReadAccess])
-    def paper_book() -> BookResponse:
-        """The forward test's book, marked to the latest panel close."""
-        store = PaperStateStore(DEFAULT_STATE_DIR)
+    def paper_book(book: str = MAIN_BOOK) -> BookResponse:
+        """One paper book, marked to the latest panel close."""
+        store = book_store(DEFAULT_STATE_DIR, book)
         if not store.exists():
             return _empty_book()
 
@@ -119,17 +120,17 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
     """
 
     @router.get("/paper/equity", dependencies=[ReadAccess])
-    def paper_equity() -> list[dict[str, object]]:
+    def paper_equity(book: str = MAIN_BOOK) -> list[dict[str, object]]:
         """The forward test's equity curve, cycle by cycle.
 
         Research, and labelled as such by where it lives. It is the series
         `apps.cli.drift` compares against the backtest, and the M9 gate counts
         its cycles.
         """
-        return PaperStateStore(DEFAULT_STATE_DIR).equity_history()
+        return book_store(DEFAULT_STATE_DIR, book).equity_history()
 
     @router.get("/paper/status", response_model=PaperStatus, dependencies=[ReadAccess])
-    def paper_status() -> PaperStatus:
+    def paper_status(book: str = MAIN_BOOK) -> PaperStatus:
         """Whether the paper cycle is running, and how far the M9 clock has run.
 
         The console could say which plane was *armed* — environment, live flag,
@@ -139,13 +140,13 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
         stopped firing looks exactly like a quiet market until someone counts
         the sessions.
         """
-        return paper_status_of(PaperStateStore(DEFAULT_STATE_DIR))
+        return paper_status_of(book_store(DEFAULT_STATE_DIR, book))
 
     @router.get("/paper/fills", dependencies=[ReadAccess])
-    def paper_fills(limit: int = 200) -> list[dict[str, object]]:
+    def paper_fills(limit: int = 200, book: str = MAIN_BOOK) -> list[dict[str, object]]:
         """Fills the forward test simulated, most recent last."""
         symbols = _symbol_map(marks_source)
-        rows = PaperStateStore(DEFAULT_STATE_DIR).fill_history(limit=max(0, limit))
+        rows = book_store(DEFAULT_STATE_DIR, book).fill_history(limit=max(0, limit))
         return [
             {**row, "symbol": symbols.get(InstrumentId(row["instrument_id"]), row["instrument_id"])}
             for row in rows

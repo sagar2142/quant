@@ -66,7 +66,7 @@ from apps.api.sessions import (
     write_settings,
 )
 from core.clock import utc_now
-from ops.db import optional_connection
+from ops.db import database_answers, optional_connection
 
 __all__ = [
     "SESSION_COOKIE",
@@ -147,6 +147,17 @@ def account_status(session: str | None) -> StatusResponse:
             api_token_configured=token_is_configured(),
             user_count=count,
             backend="mongodb",
+        )
+    if not database_answers():
+        # Asked first because the console cannot draw itself until this
+        # returns, and a connection attempt waits five seconds to fail.
+        return StatusResponse(
+            signed_in=False,
+            account=None,
+            accounts_available=False,
+            api_token_configured=token_is_configured(),
+            user_count=0,
+            backend="postgres",
         )
     with optional_connection() as connection:
         available = connection is not None

@@ -6,6 +6,8 @@ tested hardest.
 
 from __future__ import annotations
 
+from datetime import date
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -603,12 +605,27 @@ class TestTheBarSaysWhetherTheMarketIsOpen:
 
         assert market_phase(self._at("2026-09-29T11:00")).holidays_known is False
 
-    def test_the_endpoint_carries_it(self, harness):
+    @pytest.mark.parametrize("declared", [frozenset(), frozenset({date(2026, 12, 25)})])
+    def test_the_endpoint_carries_it(self, harness, monkeypatch, declared):
+        """With the lake's own holiday list, and saying so when there is none."""
         from apps.api.market_phase import market_phase
+        from core.calendars import nse_equity_calendar
 
+        calendar = nse_equity_calendar(declared)
+        monkeypatch.setattr("apps.api.main.expected_sessions", lambda _lake: calendar)
         client, _, _ = harness
         body = client.get("/vitals").json()
         assert body["market_phase"] in {"open", "pre_open", "closed"}
-        assert body["market_phase"] == market_phase().phase
-        assert body["market_holidays_known"] is False
+        assert body["market_phase"] == market_phase(calendar=calendar).phase
+        assert body["market_holidays_known"] is bool(declared)
         assert body["broker"]
+
+    def test_the_bar_says_which_session_the_prices_reach(self, harness, monkeypatch):
+        """And which has been published, so a weekend is not reported as a fault."""
+        from types import SimpleNamespace
+
+        held = SimpleNamespace(newest=date(2026, 12, 24), due=date(2026, 12, 24))
+        monkeypatch.setattr("apps.api.main.prices_held", lambda: held)
+        client, _, _ = harness
+        body = client.get("/vitals").json()
+        assert body["prices_through"] == body["prices_due"] == "2026-12-24"

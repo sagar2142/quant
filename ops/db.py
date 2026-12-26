@@ -14,24 +14,47 @@ got counted (§5.2).
 from __future__ import annotations
 
 import logging
+import socket
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from core.config import settings
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
-__all__ = ["connection_url", "optional_connection"]
+__all__ = ["connection_url", "database_answers", "optional_connection"]
 
 logger = logging.getLogger(__name__)
 
 CONNECT_TIMEOUT_SECONDS = 5
 
+#: Long enough for a database on this machine or its own network to accept a
+#: connection. Windows spends two seconds deciding that a closed local port is
+#: closed, and a screen that asks on every load cannot.
+ANSWER_TIMEOUT_SECONDS = 0.6
+
 
 def connection_url() -> str:
     """libpq URL. psycopg does not want SQLAlchemy's driver suffix."""
     return settings.db_url.replace("postgresql+psycopg://", "postgresql://")
+
+
+def database_answers(timeout: float = ANSWER_TIMEOUT_SECONDS) -> bool:
+    """Whether anything is listening where the database should be.
+
+    **For a screen deciding what to show, never for a run deciding whether to
+    record.** A slow database fails this and is still a database, and a trial
+    skipped for that reason is one the counter never hears of (§5.2). Those use
+    `optional_connection`, which waits.
+    """
+    target = urlsplit(connection_url())
+    try:
+        with socket.create_connection((target.hostname or "", target.port or 5432), timeout):
+            return True
+    except (OSError, ValueError):
+        return False
 
 
 @contextmanager

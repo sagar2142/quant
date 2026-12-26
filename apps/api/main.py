@@ -18,7 +18,7 @@ mode is "trading stopped when it need not have", which is recoverable.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -34,6 +34,7 @@ from apps.api.book import DEFAULT_STATE_DIR, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
 from apps.api.drift import build_drift_router
+from apps.api.evening import build_evening_router, prices_held
 from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
 from apps.api.kill_switch import KillStore, PostgresKillStore, build_kill_router
@@ -42,10 +43,15 @@ from apps.api.lifespan import lifespan_for
 from apps.api.market_phase import market_phase
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
+from apps.api.overview import build_overview_router
 from apps.api.paper_book import build_paper_router
+from apps.api.paper_books import build_paper_books_router
+from apps.api.questions import build_questions_router
 from apps.api.research import build_research_router
 from apps.api.sessions import SessionCookie
+from apps.api.signoffs import build_signoffs_router
 from apps.api.trade import build_trade_router
+from apps.cli.ingest_holidays import expected_sessions
 from core.clock import UTC, utc_now
 from core.config import settings
 from ops.alerts import AlertRouter, ConsoleSink
@@ -200,6 +206,10 @@ class VitalsResponse(BaseModel):
     market_closes_at: datetime | None = None
     market_next_open: datetime | None = None
     market_holidays_known: bool = False
+    #: The newest session held, and the newest published. Equal means current,
+    #: however long ago that was: an age in hours reads as a fault every Sunday.
+    prices_through: date | None = None
+    prices_due: date | None = None
 
 
 def create_app(
@@ -254,8 +264,10 @@ def create_app(
     # Its own route because it runs a backtest. The console's poll
     # must not carry seconds of work every second (35).
     app.include_router(build_drift_router(DEFAULT_STATE_DIR))
+    app.include_router(build_paper_books_router(DEFAULT_STATE_DIR))
     # The fast research loop: score a signal without backtesting it.
     app.include_router(build_research_router())
+    app.include_router(build_questions_router())
     # Derivatives. Their own store and their own identity — a contract is
     # underlying, expiry, strike and right, not an ISIN.
     app.include_router(build_options_router())
@@ -267,6 +279,9 @@ def create_app(
     jobs = JobRunner()
     app.include_router(build_lab_router(jobs))
     app.include_router(build_operations_router(jobs))
+    app.include_router(build_evening_router(DEFAULT_STATE_DIR))
+    app.include_router(build_signoffs_router())
+    app.include_router(build_overview_router(risk, DEFAULT_STATE_DIR))
     # What execution actually cost, against what the model charged. The cost
     # model had never been checked against anything but the curve it produced.
     app.include_router(build_journal_router())
@@ -325,7 +340,8 @@ def create_app(
         bse_age = _lake_staleness("BSE")
         derivatives_age = _derivatives_staleness()
 
-        session_now = market_phase()
+        session_now = market_phase(calendar=expected_sessions(settings.lake))
+        prices = prices_held()
         return VitalsResponse(
             account_connected=snapshot.present,
             broker=settings.broker,
@@ -333,6 +349,8 @@ def create_app(
             market_closes_at=session_now.closes_at,
             market_next_open=session_now.next_open,
             market_holidays_known=session_now.holidays_known,
+            prices_through=prices.newest,
+            prices_due=prices.due,
             feeds=[
                 FeedStatus(
                     name="nse",
