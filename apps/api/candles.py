@@ -109,12 +109,13 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     """Daily and weekly, from the stored panel."""
     import polars as pl  # noqa: PLC0415
 
+    from apps.api.actions_source import load_actions  # noqa: PLC0415
     from apps.api.panel_source import (  # noqa: PLC0415
         _panel,
         _windowed,
         venue_or_422,
     )
-    from apps.cli.terminal import load_actions, series_for  # noqa: PLC0415
+    from apps.cli.terminal import series_for  # noqa: PLC0415
 
     history = _windowed(_panel(venue_or_422(venue)), sessions)
     name = symbol.upper()

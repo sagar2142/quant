@@ -37,7 +37,12 @@ from apps.api.drift import build_drift_router
 from apps.api.evening import build_evening_router, prices_held
 from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
-from apps.api.kill_switch import KillStore, PostgresKillStore, build_kill_router
+from apps.api.kill_switch import (
+    KillRecord,
+    KillStore,
+    PostgresKillStore,
+    build_kill_router,
+)
 from apps.api.lab import build_lab_router
 from apps.api.lifespan import lifespan_for
 from apps.api.market_phase import market_phase
@@ -192,6 +197,9 @@ class VitalsResponse(BaseModel):
     ladder_rungs: list[Decimal]
     risk_utilisation: Decimal | None
     kill_engaged: bool
+    kill_reason: str = ""
+    #: False when the halt is only in this process's memory.
+    kill_saved: bool = True
     #: False when no paper state exists. The console says "not started" rather
     #: than showing a flat book that was never traded.
     book_present: bool = False
@@ -293,7 +301,8 @@ def create_app(
     # holds accounts.
     app.include_router(build_broker_keys_router(write_settings))
     app.include_router(build_trade_router(risk))
-    app.include_router(build_kill_router(risk, router, kill_store))
+    halt = KillRecord()
+    app.include_router(build_kill_router(risk, router, kill_store, halt))
 
     @app.get("/health", dependencies=[ReadAccess])
     def health() -> dict[str, object]:
@@ -374,6 +383,8 @@ def create_app(
             ladder_rungs=[r.drawdown_pct for r in risk.ladder.rungs],
             risk_utilisation=utilisation,
             kill_engaged=risk.is_killed,
+            kill_reason=risk.kill_reason,
+            kill_saved=halt.saved,
             book_present=snapshot.present,
             cycles=snapshot.cycles,
         )

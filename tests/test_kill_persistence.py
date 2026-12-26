@@ -13,6 +13,7 @@ import core.config as config_module
 from apps.api import kill_switch
 from apps.api.kill_switch import PostgresKillStore, build_kill_router
 from apps.api.lifespan import lifespan_for
+from apps.api.main import create_app
 from ops.alerts import AlertRouter
 from tests.live_helpers import Uncommitted
 from trading.risk.engine import RiskEngine
@@ -75,6 +76,17 @@ class TestWithoutADatabase:
         with server(risk, PostgresKillStore()) as client:
             assert client.post("/kill", json=BODY).json()["persisted"] is False
         assert risk.is_killed
+
+    def test_the_vitals_keep_saying_so(self, armed, no_database):
+        """The warning has to outlive the page that was open when it happened."""
+        app = create_app(RiskEngine(), AlertRouter([]), PostgresKillStore())
+        with TestClient(app, headers=HEADERS) as client:
+            assert client.get("/vitals").json()["kill_saved"] is True
+            client.post("/kill", json=BODY)
+            vitals = client.get("/vitals").json()
+        assert vitals["kill_engaged"] is True
+        assert vitals["kill_saved"] is False
+        assert vitals["kill_reason"] == "feed gap"
 
     def test_a_release_is_refused(self, armed, no_database):
         """Only this process would know, and the record would still say halted."""

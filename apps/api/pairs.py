@@ -24,6 +24,7 @@ import numpy.typing as npt
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from apps.api.actions_source import load_actions
 from apps.api.auth import ReadAccess
 from apps.api.panel_source import (
     DEFAULT_VENUE,
@@ -34,7 +35,7 @@ from apps.api.panel_source import (
     _windowed,
     venue_or_422,
 )
-from apps.cli.terminal import load_actions, series_for
+from apps.cli.terminal import series_for
 
 __all__ = ["PairRow", "PairsResponse", "register_pairs"]
 

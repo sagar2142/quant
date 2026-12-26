@@ -20,6 +20,7 @@ from __future__ import annotations
 import polars as pl
 from fastapi import APIRouter, HTTPException, Query
 
+from apps.api.actions_source import load_actions
 from apps.api.auth import ReadAccess
 from apps.api.pairs import register_pairs
 from apps.api.panel_source import (
@@ -43,7 +44,7 @@ from apps.api.schemas import (
 )
 from apps.api.sectors import SectorResponse, sector_breakdown
 from apps.api.security_routes import register_quote, register_security
-from apps.cli.terminal import aligned_returns, load_actions
+from apps.cli.terminal import aligned_returns
 from core.config import settings
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore

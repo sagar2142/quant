@@ -56,9 +56,9 @@ class BacktestRequest(BaseModel):
     cash: float = Field(default=1_000_000, gt=0)
     cost_multiple: float = Field(default=1.0, ge=1.0, le=10.0)
     venue: str = Field(default="NSE", pattern="^(NSE|BSE)$")
-    #: Corporate actions cost a network fetch per name. Off by default here
-    #: because a console run is exploratory and a 30-name fetch is slow; the
-    #: result says which it was, since a split read as a -50% day is invisible.
+    #: Corporate actions cost a network fetch per name, so a caller has to ask
+    #: for them. The console does; the result says which it was, since a split
+    #: read as a -50% day is otherwise invisible.
     actions: bool = False
 
 

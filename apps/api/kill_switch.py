@@ -14,6 +14,7 @@ and the order path saying go.
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Protocol
 
 from fastapi import APIRouter, HTTPException
@@ -25,9 +26,20 @@ from ops.db import optional_connection
 from trading.risk.engine import RiskEngine
 from trading.risk.kill_store import read_kill, write_engaged, write_released
 
-__all__ = ["KillStore", "PostgresKillStore", "build_kill_router"]
+__all__ = ["KillRecord", "KillStore", "PostgresKillStore", "build_kill_router"]
 
 logger = logging.getLogger("uvicorn.error")
+
+
+@dataclass
+class KillRecord:
+    """Whether the halt in force would survive a restart.
+
+    Reported with the vitals. Only the answer to the request that engaged it
+    used to carry this, so refreshing the page lost the warning.
+    """
+
+    saved: bool = True
 
 
 class KillStore(Protocol):
@@ -101,7 +113,10 @@ class KillResponse(BaseModel):
 
 
 def build_kill_router(
-    risk: RiskEngine, alerts: AlertRouter, store: KillStore | None = None
+    risk: RiskEngine,
+    alerts: AlertRouter,
+    store: KillStore | None = None,
+    record: KillRecord | None = None,
 ) -> APIRouter:
     """Engage and release.
 
@@ -111,8 +126,10 @@ def build_kill_router(
             place a halt is recorded (§12.7).
         store: Where the halt is remembered. None keeps it in memory, which is
             for tests: the suite must not halt the machine it runs on.
+        record: Kept up to date with whether the halt was saved.
     """
     router = APIRouter(tags=["risk"])
+    record = record or KillRecord()
 
     @router.post("/kill", response_model=KillResponse, dependencies=[WriteAccess])
     def engage_kill(request: KillRequest) -> KillResponse:
@@ -128,6 +145,7 @@ def build_kill_router(
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
         saved = store.save_engaged(request.reason, request.operator) if store else True
+        record.saved = saved
         reason = request.reason if saved else f"{request.reason} (NOT SAVED: lost on restart)"
         alerts.kill_switch(engaged=True, by=request.operator, reason=reason)
         return KillResponse(
@@ -145,6 +163,7 @@ def build_kill_router(
                 detail="still halted: the release could not be saved. Start Postgres and retry.",
             )
         risk.release_kill(request.operator)
+        record.saved = True
         alerts.kill_switch(engaged=False, by=request.operator, reason=request.reason)
         return KillResponse(engaged=False, reason=request.reason, operator=request.operator)
 

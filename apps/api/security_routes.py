@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Query
 
+from apps.api.actions_source import load_actions
 from apps.api.auth import ReadAccess
 from apps.api.panel_source import (
     DEFAULT_VENUE,
@@ -25,7 +26,7 @@ from apps.api.panel_source import (
     venue_or_422,
 )
 from apps.api.schemas import HorizonReturn, SecurityResponse
-from apps.cli.terminal import load_actions, series_for
+from apps.cli.terminal import series_for
 from data.store.bars import NoDataError
 from quant.analytics.security import profile_security
 
@@ -89,6 +90,7 @@ def register_security(router: APIRouter) -> None:
             vol_regime=p.vol_regime,
             is_implausible=p.is_implausible,
             fat_left_tail=p.fat_left_tail,
+            adjusted=name in actions,
         )
 
     @router.get("/security/{symbol}/series", dependencies=[ReadAccess])
