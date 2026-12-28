@@ -8,6 +8,7 @@ April: an enormous distortion that looks like skill rather than like a bug.
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from typing import ClassVar
 
 import polars as pl
 import pytest
@@ -153,3 +154,150 @@ class TestFactorGuards:
         scored = frame.with_columns(signal_expression(Factor.NET_MARGIN).alias("s"))
         assert scored["s"][0] is None
         assert scored["s"][1] == pytest.approx(0.15)
+
+
+class TestStalenessIsActuallyMeasured:
+    """`filing_age_days` must measure the *filing*, not the bar.
+
+    The panel carries a `receive_time` of its own and so does a filing. The
+    join produced both, polars named the second `receive_time_right`, and the
+    age computation went on reading the first -- so every filing measured as
+    nought days old and `filing_stale` never fired once. On the live lake that
+    hid a median filing age of 587 days: two-year-old fundamentals scoring as
+    freshly reported, on a factor whose whole claim is that it reads what the
+    market could actually see.
+    """
+
+    def test_an_old_filing_is_aged_from_its_own_dissemination(self, tmp_path) -> None:
+        # Published thirteen months before the panel starts.
+        lake = store_with(tmp_path, [filing(period_end="2025-01-31", published="2025-02-05")])
+        joined = attach_fundamentals(panel(), lake).sort("event_time")
+        first = joined.row(0, named=True)
+        assert first["filing_age_days"] > 365
+        assert first["filing_stale"] is True
+
+    def test_a_fresh_filing_is_not_flagged(self, tmp_path) -> None:
+        lake = store_with(tmp_path, [filing(published="2026-03-05")])
+        joined = attach_fundamentals(panel(), lake).sort("event_time")
+        after = joined.filter(pl.col("event_time").dt.date() >= datetime(2026, 3, 5).date())
+        assert after["filing_age_days"].max() < 250
+        assert not any(after["filing_stale"].to_list())
+
+    def test_the_panel_s_own_receive_time_is_left_alone(self, tmp_path) -> None:
+        """The exact collision, reproduced.
+
+        A real panel carries `receive_time` per bar. With the filing's stamp
+        under the same name, polars renamed one to `receive_time_right` and the
+        age was computed from whichever won -- the bar's, which is the same day
+        as the bar, which is why every age came out nought.
+        """
+        lake = store_with(tmp_path, [filing(published="2025-02-05")])
+        with_stamp = panel().with_columns(pl.col("event_time").alias("receive_time"))
+        joined = attach_fundamentals(with_stamp, lake).sort("event_time")
+
+        assert "filing_receive_time" in joined.columns
+        assert "receive_time_right" not in joined.columns
+        # The bar's own stamp survives the join unchanged.
+        assert joined["receive_time"][0] == joined["event_time"][0]
+        # And the age is the filing's, not the bar's.
+        assert joined["filing_age_days"][0] > 365
+
+
+class TestPerShareFiguresFollowThePrice:
+    """A 1:1 bonus on day 6 of 12. The price halves; the company does not."""
+
+    def joined(self, tmp_path, *filings) -> pl.DataFrame:
+        from data.corpactions.inferred import adjust_for_inferred_splits
+
+        raw = panel().with_columns(
+            pl.Series("close", [100.0] * 6 + [50.0] * 6), pl.lit(1000.0).alias("volume")
+        )
+        adjusted = adjust_for_inferred_splits(raw, keep_factor=True)
+        lake = store_with(tmp_path, list(filings))
+        return attach_fundamentals(adjusted, lake).sort("event_time")
+
+    def test_a_future_bonus_does_not_make_the_past_look_cheap(self, tmp_path) -> None:
+        """The one that matters. Companies that issue bonuses have mostly gone
+        up already, so doubling their earnings yield beforehand is a value
+        factor that has read tomorrow's news."""
+        frame = self.joined(tmp_path, filing(published="2026-03-02", eps_basic=5.0))
+        before = frame.filter(pl.col("event_time").dt.date() == datetime(2026, 3, 4).date())
+        # As a reader that day would have computed it: 5 over 100.
+        assert before["eps_basic"][0] / before["close"][0] == pytest.approx(0.05)
+
+    def test_an_eps_filed_before_the_bonus_is_restated_after_it(self, tmp_path) -> None:
+        frame = self.joined(tmp_path, filing(published="2026-03-02", eps_basic=5.0))
+        assert frame["eps_basic"][-1] / frame["close"][-1] == pytest.approx(0.05)
+
+    def test_an_eps_filed_after_the_bonus_is_left_alone(self, tmp_path) -> None:
+        frame = self.joined(tmp_path, filing(published="2026-03-10", eps_basic=2.5))
+        assert frame["eps_basic"][-1] / frame["close"][-1] == pytest.approx(0.05)
+
+    def test_growth_is_not_a_halving_because_the_shares_doubled(self, tmp_path) -> None:
+        frame = self.joined(
+            tmp_path,
+            filing(period_end="2025-02-28", published="2025-03-05", eps_basic=4.0),
+            filing(published="2026-03-10", eps_basic=2.5),
+        )
+        # 4.00 before the bonus is 2.00 after it, so 2.50 is growth.
+        assert frame["eps_prior_year"][-1] == pytest.approx(2.0)
+
+    def test_prices_as_traded_need_no_scaling(self, tmp_path) -> None:
+        lake = store_with(tmp_path, [filing(published="2026-03-05")])
+        assert attach_fundamentals(panel(), lake)["eps_basic"].drop_nulls().unique().to_list() == [
+            5.0
+        ]
+
+
+class TestEarningsSurprise:
+    def scored(self, tmp_path, *filings, days: int = 12) -> pl.DataFrame:
+        from quant.research.expressions import signal_expression
+        from quant.research.factors import Factor
+
+        frame = attach_fundamentals(panel(days), store_with(tmp_path, list(filings)))
+        return frame.with_columns(signal_expression(Factor.EARNINGS_SURPRISE).alias("s")).sort(
+            "event_time"
+        )
+
+    YEAR_AGO: ClassVar[dict[str, object]] = {
+        "period_end": "2025-02-28",
+        "published": "2025-03-05",
+        "eps_basic": 4.0,
+    }
+
+    def test_it_is_growth_over_the_price_when_filed(self, tmp_path) -> None:
+        frame = self.scored(tmp_path, filing(**self.YEAR_AGO), filing(published="2026-03-05"))
+        # 5 - 4, over the close on 5 March. The same on every later session.
+        assert frame["s"].drop_nulls().unique().to_list() == pytest.approx([1 / 104])
+
+    def test_without_a_year_ago_there_is_no_surprise(self, tmp_path) -> None:
+        frame = self.scored(tmp_path, filing(published="2026-03-05"))
+        assert frame["s"].null_count() == frame.height
+
+    def test_a_later_restatement_is_not_read_early(self, tmp_path) -> None:
+        """The store keeps the newest version, so the original figure is gone.
+        No surprise is the honest answer; one against the restated figure would
+        be computed from a document that did not exist yet."""
+        frame = self.scored(
+            tmp_path,
+            filing(**self.YEAR_AGO),
+            filing(**{**self.YEAR_AGO, "published": "2026-03-11", "eps_basic": 1.0}),
+            filing(published="2026-03-05"),
+        )
+        on_day = frame.filter(pl.col("event_time").dt.date() == datetime(2026, 3, 6).date())
+        assert on_day["s"][0] is None
+
+    def test_a_parent_is_not_compared_with_its_group(self, tmp_path) -> None:
+        frame = self.scored(
+            tmp_path,
+            filing(**self.YEAR_AGO, consolidated=False),
+            filing(published="2026-03-05"),
+        )
+        assert frame["s"].null_count() == frame.height
+
+    def test_old_news_stops_counting(self, tmp_path) -> None:
+        frame = self.scored(
+            tmp_path, filing(**self.YEAR_AGO), filing(published="2026-03-05"), days=120
+        )
+        last = frame.filter(pl.col("s").is_not_null())["event_time"].max()
+        assert last.date() == datetime(2026, 6, 3).date()

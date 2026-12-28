@@ -3,17 +3,24 @@
 The only code in this system that can move real money, and it is written to be
 hard to invoke by accident.
 
-**Four independent guards, all of which must pass.** They are deliberately
-redundant, because the failure they prevent is unrecoverable:
+**Reads are open; orders are not.** Constructing this adapter needs credentials
+and nothing else, because funds, positions and the order book place no order and
+risk nothing. Everything that can move money is guarded on the way out.
 
-    1. `settings.require_live_permission()` — env=live AND live_enabled=true
-    2. constructor rejects any order whose mode is not LIVE
-    3. `submit` re-checks permission on every single order, not just at startup
-    4. a per-session notional budget, exhausted rather than reset
+**Three independent guards on the order path, all of which must pass.** They are
+deliberately redundant, because the failure they prevent is unrecoverable:
 
-Guard 3 looks redundant against guard 1 and is not: a long-running process can
-have its configuration change underneath it, and the cost of one extra check
-per order is nothing against the cost of one unintended order.
+    1. `settings.require_live_permission()` — env=live AND live_enabled=true,
+       re-checked on every single order rather than once at construction
+    2. `submit` rejects any order whose mode is not LIVE
+    3. a per-session notional budget, exhausted rather than reset
+
+Guard 1 sits on the call rather than the constructor for two reasons. A
+long-running process can have its configuration change underneath it, so a
+startup check is a claim about the past. And checking at construction made the
+adapter unbuildable in paper mode, which took every read down with it — the
+console could not show an operator their own balance without the system being
+armed to trade.
 
 **No `cancel_all`, no `close_all_positions`.** Convenience methods on a live
 adapter are how a typo liquidates a book. Flattening is a runbook procedure
@@ -30,6 +37,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Any
 
 import httpx
 
@@ -39,11 +47,14 @@ from core.instruments import Instrument, InstrumentId
 from core.orders import OrderType, Side
 from core.secrets import BrokerCredentials
 from trading.execution.broker import (
+    SESSION_NOTIONAL_BUDGET,
     BrokerError,
     BrokerFill,
     BrokerFunds,
     BrokerOrder,
+    BrokerOutcomeUnknownError,
     BrokerPosition,
+    is_refusal,
 )
 from trading.execution.orders import Order, TradingMode
 
@@ -84,18 +95,20 @@ class KiteBroker:
 
     credentials: BrokerCredentials
     instruments: dict[InstrumentId, Instrument]
-    session_notional_budget: Decimal = Decimal(500_000)
+    session_notional_budget: Decimal = SESSION_NOTIONAL_BUDGET
     client: httpx.Client | None = None
     _spent: Decimal = field(default=Decimal(0), init=False)
 
     def __post_init__(self) -> None:
-        # Guard 1: fails at construction, so a misconfigured process dies at
-        # startup rather than on its first order.
-        settings.require_live_permission()
+        # Credentials, and not the plane. Constructing this adapter reads --
+        # funds, positions, the order book -- and reading places no order. The
+        # §21 permission is checked inside `submit` and `cancel`, which are the
+        # methods that can move money, and it is checked on every call.
         if not self.credentials.access_token.is_set:
             raise BrokerError("Kite access token is empty; complete the daily login flow")
-        logger.warning(
-            "KiteBroker constructed — LIVE trading is enabled, budget %s",
+        logger.info(
+            "KiteBroker constructed for reads; orders still require env=live and "
+            "live_enabled (§21). Budget %s.",
             self.session_notional_budget,
         )
 
@@ -202,7 +215,7 @@ class KiteBroker:
             # The order may or may not have reached the venue. This is exactly
             # the UNKNOWN case (§19): the caller must mark it and reconcile,
             # never assume either outcome.
-            raise BrokerError(
+            raise BrokerOutcomeUnknownError(
                 f"network failure submitting order {order.order_id}; state is "
                 f"UNKNOWN and must be reconciled, not assumed: {exc}"
             ) from exc
@@ -211,15 +224,21 @@ class KiteBroker:
                 client.close()
 
         if response.status_code != httpx.codes.OK:
-            raise BrokerError(
+            refused = is_refusal(response.status_code)
+            raise (BrokerError if refused else BrokerOutcomeUnknownError)(
                 f"Kite rejected order {order.order_id}: "
                 f"HTTP {response.status_code} {response.text[:300]}"
             )
 
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise BrokerOutcomeUnknownError(
+                f"Kite answered order {order.order_id} with an unreadable body"
+            ) from exc
         order_id = body.get("data", {}).get("order_id")
         if not order_id:
-            raise BrokerError(f"Kite returned no order_id: {body}")
+            raise BrokerOutcomeUnknownError(f"Kite returned no order_id: {body}")
         return str(order_id)
 
     def cancel(self, broker_order_id: str) -> None:
@@ -239,6 +258,21 @@ class KiteBroker:
         if response.status_code != httpx.codes.OK:
             raise BrokerError(f"cancel of {broker_order_id} failed: HTTP {response.status_code}")
 
+    def _fetch(self, path: str, what: str) -> Any:
+        """The `data` of one read, or a `BrokerError` naming what was asked for."""
+        client = self._http()
+        try:
+            response = client.get(f"{KITE_API_BASE}{path}", headers=self._headers())
+        except httpx.HTTPError as exc:
+            raise BrokerError(f"could not fetch {what}: {exc}") from exc
+        finally:
+            if self.client is None:
+                client.close()
+
+        if response.status_code != httpx.codes.OK:
+            raise BrokerError(f"{what} fetch failed: HTTP {response.status_code}")
+        return response.json().get("data")
+
     def orders(self) -> list[BrokerOrder]:
         """Every order Kite is holding for today, resting or otherwise.
 
@@ -251,19 +285,8 @@ class KiteBroker:
         Kite keeps an order book for the session only, so this is today's
         orders — which is the right scope for a screen you cancel from.
         """
-        client = self._http()
-        try:
-            response = client.get(f"{KITE_API_BASE}/orders", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrokerError(f"could not fetch orders: {exc}") from exc
-        finally:
-            if self.client is None:
-                client.close()
-
-        if response.status_code != httpx.codes.OK:
-            raise BrokerError(f"orders fetch failed: HTTP {response.status_code}")
-
-        rows = response.json().get("data", [])
+        data = self._fetch("/orders", "orders")
+        rows = data or []
         return [
             BrokerOrder(
                 broker_order_id=str(row["order_id"]),
@@ -276,6 +299,9 @@ class KiteBroker:
                 price=Decimal(str(row["price"])) if row.get("price") else None,
                 status=str(row.get("status", "UNKNOWN")),
                 placed_at=str(row.get("order_timestamp", "")),
+                average_price=Decimal(str(row["average_price"]))
+                if row.get("average_price")
+                else None,
             )
             for row in rows
         ]
@@ -287,19 +313,8 @@ class KiteBroker:
         and summing the two would let a commodity balance raise an equity
         position limit.
         """
-        client = self._http()
-        try:
-            response = client.get(f"{KITE_API_BASE}/user/margins/equity", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrokerError(f"could not fetch funds: {exc}") from exc
-        finally:
-            if self.client is None:
-                client.close()
-
-        if response.status_code != httpx.codes.OK:
-            raise BrokerError(f"funds fetch failed: HTTP {response.status_code}")
-
-        data = response.json().get("data") or {}
+        data = self._fetch("/user/margins/equity", "funds")
+        data = data or {}
         available = (data.get("available") or {}).get("live_balance")
         used = (data.get("utilised") or {}).get("debits")
         if available is None:
@@ -312,21 +327,24 @@ class KiteBroker:
             source="kite:equity",
         )
 
+    def holdings(self) -> list[BrokerPosition]:
+        """Settled delivery holdings, including shares bought and not yet delivered."""
+        data = self._fetch("/portfolio/holdings", "holdings")
+        held = [
+            BrokerPosition(
+                instrument_id=InstrumentId(f"NSE:{row.get('isin') or row['tradingsymbol']}"),
+                quantity=Decimal(str(row.get("quantity", 0)))
+                + Decimal(str(row.get("t1_quantity", 0))),
+                average_price=Decimal(str(row.get("average_price", 0))),
+            )
+            for row in data or []
+        ]
+        return [p for p in held if p.quantity != 0]
+
     def positions(self) -> list[BrokerPosition]:
         """What Kite believes is held. The reconciliation baseline (§9)."""
-        client = self._http()
-        try:
-            response = client.get(f"{KITE_API_BASE}/portfolio/positions", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrokerError(f"could not fetch positions: {exc}") from exc
-        finally:
-            if self.client is None:
-                client.close()
-
-        if response.status_code != httpx.codes.OK:
-            raise BrokerError(f"positions fetch failed: HTTP {response.status_code}")
-
-        net = response.json().get("data", {}).get("net", [])
+        data = self._fetch("/portfolio/positions", "positions")
+        net = (data or {}).get("net", [])
         return [
             BrokerPosition(
                 instrument_id=InstrumentId(f"NSE:{row['tradingsymbol']}"),
@@ -339,19 +357,8 @@ class KiteBroker:
 
     def fills_since(self, marker: str | None) -> list[BrokerFill]:
         """Executed trades. `marker` is the last seen trade id."""
-        client = self._http()
-        try:
-            response = client.get(f"{KITE_API_BASE}/trades", headers=self._headers())
-        except httpx.HTTPError as exc:
-            raise BrokerError(f"could not fetch trades: {exc}") from exc
-        finally:
-            if self.client is None:
-                client.close()
-
-        if response.status_code != httpx.codes.OK:
-            raise BrokerError(f"trades fetch failed: HTTP {response.status_code}")
-
-        trades = response.json().get("data", [])
+        data = self._fetch("/trades", "trades")
+        trades = data or []
         fills = [
             BrokerFill(
                 broker_fill_id=str(row["trade_id"]),

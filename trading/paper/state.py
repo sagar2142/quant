@@ -69,6 +69,9 @@ class PaperState:
     last_cycle_at: datetime | None = None
     #: Session the last cycle traded, so the same bhavcopy is never traded twice.
     last_session: date | None = None
+    #: Session the targets were last re-decided. Unset on a book that decides
+    #: every session, and on files written before there was any other kind.
+    last_rebalance: date | None = None
     #: Set on an unexplained reconciliation break. Survives restarts on
     #: purpose: a halt that a re-run resets is not a halt (§9).
     halted: bool = False
@@ -157,7 +160,7 @@ class PaperStateStore:
 
     # ── equity log ──────────────────────────────────────────────────────────
 
-    def append_equity(  # noqa: PLR0913, PLR0917 - a cycle row is its fields
+    def append_equity(  # noqa: PLR0913 - a cycle row is its fields
         self,
         session: date,
         equity: Decimal,
@@ -166,6 +169,7 @@ class PaperStateStore:
         *,
         strategy: str = "",
         parameters: dict[str, object] | None = None,
+        reconciled: bool | None = None,
     ) -> None:
         """One NDJSON line per cycle. This is what drift analysis reads (§35).
 
@@ -175,6 +179,10 @@ class PaperStateStore:
             cash: Uninvested cash.
             fees: Cumulative fees paid.
             strategy: The strategy's name, and `parameters` its full spec.
+            reconciled: Whether the cycle's books agreed. `None` means the
+                check did not run, which is not the same as agreeing -- and
+                the streak counter treats it as breaking the run rather than
+                extending it.
 
         **The spec is written with every row, not assumed.** Drift compares this
         curve against a backtest of the same strategy over the same sessions,
@@ -196,6 +204,11 @@ class PaperStateStore:
                 "fees_paid": str(fees),
                 "strategy": strategy,
                 "parameters": parameters or {},
+                # Written per cycle because the streak is what matters and the
+                # state file holds only the latest. "Clean for ten consecutive
+                # sessions" was a human attestation for want of this one field;
+                # one clean day proves nothing, and nothing recorded the rest.
+                "reconciled": reconciled,
             }
         )
         with self.log_path.open("a", encoding="utf-8") as handle:
@@ -248,7 +261,14 @@ class PaperStateStore:
                 continue
         return rows[-limit:] if limit > 0 else rows
 
-    def equity_history(self) -> list[dict[str, str]]:
+    def equity_history(self) -> list[dict[str, object]]:
+        """Every cycle row, as written.
+
+        `object`, not `str`: a row carries the strategy's parameters as a
+        nested mapping so drift can be computed against the spec the cycle
+        actually ran under. The narrower annotation was written before that
+        field existed and quietly became false when it was added.
+        """
         if not self.log_path.is_file():
             return []
         lines = self.log_path.read_text(encoding="utf-8").splitlines()
@@ -284,6 +304,7 @@ def _encode_state(state: PaperState) -> dict[str, object]:
         "cycles": state.cycles,
         "last_cycle_at": state.last_cycle_at.isoformat() if state.last_cycle_at else None,
         "last_session": state.last_session.isoformat() if state.last_session else None,
+        "last_rebalance": state.last_rebalance.isoformat() if state.last_rebalance else None,
         "halted": state.halted,
         "halt_reason": state.halt_reason,
         "breaks": state.breaks,
@@ -339,6 +360,7 @@ def _decode_state(raw: dict[str, object]) -> PaperState:
     marker = raw.get("fill_marker")
     last_cycle_raw = raw.get("last_cycle_at")
     last_session_raw = raw.get("last_session")
+    rebalanced_raw = raw.get("last_rebalance")
     return PaperState(
         strategy_id=str(raw["strategy_id"]),
         portfolio=portfolio,
@@ -350,6 +372,9 @@ def _decode_state(raw: dict[str, object]) -> PaperState:
         ),
         last_session=(
             date.fromisoformat(str(last_session_raw)) if last_session_raw is not None else None
+        ),
+        last_rebalance=(
+            date.fromisoformat(str(rebalanced_raw)) if rebalanced_raw is not None else None
         ),
         halted=bool(raw.get("halted", False)),
         halt_reason=str(raw.get("halt_reason", "")),

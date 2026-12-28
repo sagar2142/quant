@@ -18,29 +18,47 @@ mode is "trading stopped when it need not have", which is recoverable.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel, Field
+from fastapi import FastAPI
+from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from apps.api.account_book import live_snapshot
 from apps.api.accounts import build_accounts_router, write_settings
 from apps.api.analytics import build_analytics_router
-from apps.api.auth import ReadAccess, WriteAccess
-from apps.api.book import DEFAULT_STATE_DIR, _latest_marks, build_book_router
+from apps.api.auth import ReadAccess
+from apps.api.book import DEFAULT_STATE_DIR, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
+from apps.api.decision import build_decision_router
+from apps.api.drift import build_drift_router
+from apps.api.evening import build_evening_router, prices_held
 from apps.api.jobs import JobRunner
 from apps.api.journal import build_journal_router
+from apps.api.kill_switch import (
+    KillRecord,
+    KillStore,
+    PostgresKillStore,
+    build_kill_router,
+)
 from apps.api.lab import build_lab_router
-from apps.api.lifespan import warm_backends
+from apps.api.lifespan import lifespan_for
+from apps.api.live_prices import build_live_prices_router
+from apps.api.market_phase import market_phase
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
+from apps.api.overview import build_overview_router
+from apps.api.paper_book import build_paper_router
+from apps.api.paper_books import build_paper_books_router
+from apps.api.questions import build_questions_router
 from apps.api.research import build_research_router
-from apps.api.snapshot import book_snapshot
+from apps.api.sessions import SessionCookie
+from apps.api.signoffs import build_signoffs_router
 from apps.api.trade import build_trade_router
+from apps.cli.ingest_holidays import expected_sessions
 from core.clock import UTC, utc_now
 from core.config import settings
 from ops.alerts import AlertRouter, ConsoleSink
@@ -67,6 +85,14 @@ STALE_CRITICAL_SECONDS = 10.0
 #: The lake holds one bar per session, so a weekend alone is two days old and
 #: healthy. Four days means a missed ingest; ten means the research on screen is
 #: being computed on prices from a fortnight ago.
+#: When this process began serving.
+#:
+#: An orphaned uvicorn worker keeps the socket and stops reloading, so it
+#: answers with whatever the code said when it started. Compared against a
+#: file's modification time, this says whether the server can possibly be
+#: running what is on disk.
+STARTED_AT = utc_now()
+
 LAKE_WARN_SECONDS = 4 * 24 * 3600
 LAKE_CRITICAL_SECONDS = 10 * 24 * 3600
 
@@ -90,7 +116,7 @@ def _lake_staleness(venue: str = "NSE") -> float | None:
     about the other. A single light labelled for the whole lake would go green
     on NSE while BSE quietly stopped.
     """
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
+    from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
 
     try:
         latest = _panel(venue)["event_time"].max()
@@ -161,6 +187,11 @@ class VitalsResponse(BaseModel):
     """
 
     feeds: list[FeedStatus]
+    #: Whether a broker account was read at all. False makes every money field
+    #: below null by construction, and the console says "no account" rather
+    #: than naming a trading plane beside a row of em dashes -- which reads as
+    #: a P&L that is unknown, when in fact there is no book to have one.
+    account_connected: bool = False
     staleness_seconds: float | None
     day_pnl: Decimal | None
     day_pnl_pct: Decimal | None
@@ -168,26 +199,33 @@ class VitalsResponse(BaseModel):
     ladder_rungs: list[Decimal]
     risk_utilisation: Decimal | None
     kill_engaged: bool
+    kill_reason: str = ""
+    #: False when the halt is only in this process's memory.
+    kill_saved: bool = True
     #: False when no paper state exists. The console says "not started" rather
     #: than showing a flat book that was never traded.
     book_present: bool = False
     cycles: int = 0
-
-
-class KillRequest(BaseModel):
-    reason: str = Field(min_length=3, description="Why. Required for review.")
-    operator: str = Field(min_length=1, description="Who. Required for attribution.")
-
-
-class KillResponse(BaseModel):
-    engaged: bool
-    reason: str
-    operator: str
+    #: Named, so the console says which broker rather than "connected".
+    broker: str = ""
+    #: A stopped feed and a closed market look identical on a bar reporting
+    #: only staleness, and they call for opposite responses. See
+    #: `apps.api.market_phase` for the scheduled-vs-observed caveat.
+    market_phase: str = "closed"
+    #: One or the other, never both: no countdown against a passed boundary.
+    market_closes_at: datetime | None = None
+    market_next_open: datetime | None = None
+    market_holidays_known: bool = False
+    #: The newest session held, and the newest published. Equal means current,
+    #: however long ago that was: an age in hours reads as a fault every Sunday.
+    prices_through: date | None = None
+    prices_due: date | None = None
 
 
 def create_app(
     engine: RiskEngine | None = None,
     alerts: AlertRouter | None = None,
+    kill_store: KillStore | None = None,
 ) -> FastAPI:
     """Build the console API.
 
@@ -196,6 +234,8 @@ def create_app(
             API never constructs trading state of its own.
         alerts: Where kill-switch events are announced. The console is never the
             only place a halt is recorded (§12.7).
+        kill_store: Where a halt is remembered across restarts. The served app
+            passes one; without it a halt lasts only as long as the process.
     """
     risk = engine or RiskEngine()
     router = alerts or AlertRouter([ConsoleSink()])
@@ -204,7 +244,7 @@ def create_app(
         title="Neutron ops console",
         version="0.1.0",
         docs_url="/docs",
-        lifespan=warm_backends,
+        lifespan=lifespan_for(risk, kill_store),
     )
 
     # §13.7 binds this to 127.0.0.1, which is necessary and not sufficient. A
@@ -228,8 +268,18 @@ def create_app(
     # Risk limits and the paper book. Read-only; the console's ops screens had
     # no source at all before this and rendered blank.
     app.include_router(build_book_router())
+    # The forward test, beside the research it is rather than the account it
+    # is not (35).
+    app.include_router(build_paper_router())
+    # Its own route because it runs a backtest. The console's poll
+    # must not carry seconds of work every second (35).
+    app.include_router(build_drift_router(DEFAULT_STATE_DIR))
+    app.include_router(build_paper_books_router(DEFAULT_STATE_DIR))
+    app.include_router(build_decision_router(DEFAULT_STATE_DIR))
+    app.include_router(build_live_prices_router())
     # The fast research loop: score a signal without backtesting it.
     app.include_router(build_research_router())
+    app.include_router(build_questions_router())
     # Derivatives. Their own store and their own identity — a contract is
     # underlying, expiry, strike and right, not an ISIN.
     app.include_router(build_options_router())
@@ -241,6 +291,9 @@ def create_app(
     jobs = JobRunner()
     app.include_router(build_lab_router(jobs))
     app.include_router(build_operations_router(jobs))
+    app.include_router(build_evening_router(DEFAULT_STATE_DIR))
+    app.include_router(build_signoffs_router())
+    app.include_router(build_overview_router(risk, DEFAULT_STATE_DIR))
     # What execution actually cost, against what the model charged. The cost
     # model had never been checked against anything but the curve it produced.
     app.include_router(build_journal_router())
@@ -252,6 +305,8 @@ def create_app(
     # holds accounts.
     app.include_router(build_broker_keys_router(write_settings))
     app.include_router(build_trade_router(risk))
+    halt = KillRecord()
+    app.include_router(build_kill_router(risk, router, kill_store, halt))
 
     @app.get("/health", dependencies=[ReadAccess])
     def health() -> dict[str, object]:
@@ -261,18 +316,32 @@ def create_app(
             "live_enabled": settings.live_enabled,
             "kill_engaged": risk.is_killed,
             "as_of": utc_now().isoformat(),
+            # When this process began serving.
+            #
+            # An orphaned uvicorn worker keeps the socket and stops reloading,
+            # so it answers every request with whatever the code said when it
+            # started -- and every edit afterwards appears to do nothing. That
+            # has cost this project hours twice, and the second time the worker
+            # was three days old. A timestamp turns "is it stale?" from a
+            # suspicion into a comparison against when you last saved.
+            "started_at": STARTED_AT.isoformat(),
         }
 
     @app.get("/vitals", response_model=VitalsResponse, dependencies=[ReadAccess])
-    def vitals() -> VitalsResponse:
+    def vitals(session: SessionCookie = None) -> VitalsResponse:
         """The bar that never scrolls away (§12.7).
 
-        Read from the paper state file the daemon writes each cycle — the same
-        file the book and reconciliation read, so there is no second source to
-        drift out of sync with. Anything not derivable from it is null, never
-        zero.
+        **The connected broker's account, or none.** This read the paper book,
+        so a console with no broker and no capital still showed a P&L in
+        rupees, a drawdown and a risk utilisation, all of it derived from a
+        simulated ten lakh nobody had funded. Anything not derivable is null,
+        never zero — and with no account connected, that is everything.
+
+        The paper book is still measured and still matters. It is the forward
+        test M9 requires, and it is reported as research under `/paper`, which
+        is what it is.
         """
-        snapshot = book_snapshot(DEFAULT_STATE_DIR, _latest_marks(None))
+        snapshot = live_snapshot(session)
         lake_age = _lake_staleness()
 
         utilisation: Decimal | None = None
@@ -284,7 +353,17 @@ def create_app(
         bse_age = _lake_staleness("BSE")
         derivatives_age = _derivatives_staleness()
 
+        session_now = market_phase(calendar=expected_sessions(settings.lake))
+        prices = prices_held()
         return VitalsResponse(
+            account_connected=snapshot.present,
+            broker=settings.broker,
+            market_phase=session_now.phase,
+            market_closes_at=session_now.closes_at,
+            market_next_open=session_now.next_open,
+            market_holidays_known=session_now.holidays_known,
+            prices_through=prices.newest,
+            prices_due=prices.due,
             feeds=[
                 FeedStatus(
                     name="nse",
@@ -308,39 +387,13 @@ def create_app(
             ladder_rungs=[r.drawdown_pct for r in risk.ladder.rungs],
             risk_utilisation=utilisation,
             kill_engaged=risk.is_killed,
+            kill_reason=risk.kill_reason,
+            kill_saved=halt.saved,
             book_present=snapshot.present,
             cycles=snapshot.cycles,
         )
 
-    @app.post("/kill", response_model=KillResponse, dependencies=[WriteAccess])
-    def engage_kill(request: KillRequest) -> KillResponse:
-        """Halt all new orders.
-
-        One of only two mutating endpoints, the other being its release. Both a
-        reason and an operator are required: an unattributed halt with no stated
-        cause cannot be reviewed afterwards, and the same constraint exists in
-        the database and in the engine.
-        """
-        try:
-            risk.engage_kill(request.reason, request.operator)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        router.kill_switch(engaged=True, by=request.operator, reason=request.reason)
-        return KillResponse(engaged=True, reason=request.reason, operator=request.operator)
-
-    @app.post("/kill/release", response_model=KillResponse, dependencies=[WriteAccess])
-    def release_kill(request: KillRequest) -> KillResponse:
-        """Resume trading. Manual only — there is deliberately no auto-release."""
-        try:
-            risk.release_kill(request.operator)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        router.kill_switch(engaged=False, by=request.operator, reason=request.reason)
-        return KillResponse(engaged=False, reason=request.reason, operator=request.operator)
-
     return app
 
 
-app = create_app()
+app = create_app(kill_store=PostgresKillStore())

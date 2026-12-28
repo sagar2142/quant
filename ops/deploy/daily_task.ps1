@@ -14,12 +14,22 @@
 # nobody is going to configure logrotate for it, so it keeps the last few
 # thousand and forgets the rest.
 
+# -IfNeeded is how the catch-up task calls this. It exits at once when the last
+# evening's run already finished, so retrying costs nothing on a good night.
+param([switch]$IfNeeded)
+
 $ErrorActionPreference = "Continue"
 
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+# `python -m` looks in the current folder first, and the paper account is a
+# relative path. Started by hand from anywhere else, this would run other code
+# against other files.
+Set-Location $repo
 $python = Join-Path $repo ".venv\Scripts\python.exe"
 $logDir = Join-Path $repo "logs"
 $log = Join-Path $logDir "daily.log"
+# Written at the end of a run that left nothing for a retry to do.
+$doneFile = Join-Path $logDir "daily.done"
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 
@@ -29,19 +39,128 @@ function Write-Log($message) {
     Write-Host $line
 }
 
+function Write-Stream($line) {
+    # One indented line, appended as it arrives and in the same encoding as
+    # every other line in this file.
+    $text = "        " + $line
+    Add-Content -Path $log -Value $text
+    Write-Host $text
+}
+
+function Get-LastDue {
+    # 19:15 on the most recent weekday that has had one.
+    $due = (Get-Date).Date.AddHours(19).AddMinutes(15)
+    if ($due -gt (Get-Date)) { $due = $due.AddDays(-1) }
+    while ($due.DayOfWeek -in "Saturday", "Sunday") { $due = $due.AddDays(-1) }
+    return $due
+}
+
+if ($IfNeeded -and (Test-Path $doneFile) -and (Get-Item $doneFile).LastWriteTime -ge (Get-LastDue)) {
+    exit 0
+}
+
+# One at a time. Task Scheduler's own guard is per task, and there are two tasks
+# that run this. An abandoned mutex belongs to a run that was killed, which is
+# the case the retry exists for, so it is taken rather than respected.
+$mutex = New-Object System.Threading.Mutex($false, "neutron-daily-run")
+try { $mine = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+if (-not $mine) {
+    Write-Log "skipped another run is in progress"
+    exit 0
+}
+
+# First, before anything that can fail. Compiling the helper below runs the C#
+# compiler, and a run killed during it left no trace of having started.
+if ($IfNeeded) { Write-Log "start   catch-up; the last evening run did not finish" }
+else { Write-Log "start   evening run" }
+
+# KEEP THE MACHINE AWAKE WHILE THIS RUNS.
+#
+# The failure this fixes: the run started at 19:20, the laptop slept, Windows
+# tore down the console, and Task Scheduler recorded 0xC000013A -- the exit
+# code for a closed console. Nothing was written to the log, because the run
+# never reached its next line. From the outside it was indistinguishable from
+# a run that hung, and the lake simply stopped advancing.
+#
+# `SetThreadExecutionState` with ES_SYSTEM_REQUIRED tells Windows the machine
+# is busy. ES_CONTINUOUS makes that hold until it is cleared rather than for
+# one poll. ES_DISPLAY_REQUIRED is deliberately NOT set: the screen may sleep,
+# and a lit monitor all night is not what anyone wants from an ingest.
+#
+# This does not fight a lid close or a deliberate shutdown, and it should not.
+# It covers the idle-sleep case, which is the one that was killing the run.
+#
+# ONLY WHILE PLUGGED IN. On battery, a laptop with Modern Standby drops the
+# request soon after its own idle timeout and sleeps regardless: on 2026-12-24
+# it went ten seconds into the ingest. No setting in this script changes that,
+# so the log says it is a possibility and the catch-up runs finish the job.
+$awakeSignature = @'
+[DllImport("kernel32.dll", SetLastError = true)]
+public static extern uint SetThreadExecutionState(uint esFlags);
+'@
+$Awake = $null
+try {
+    $Awake = Add-Type -MemberDefinition $awakeSignature -Name "Power" -Namespace "Neutron" -PassThru -ErrorAction Stop
+} catch {
+    Write-Log "WARN    no keep-awake helper: $_"
+}
+$ES_CONTINUOUS = [uint32]"0x80000000"
+$ES_SYSTEM_REQUIRED = [uint32]"0x00000001"
+
+function Start-KeepAwake {
+    if ($null -eq $Awake) { return }
+    $previous = $Awake::SetThreadExecutionState($ES_CONTINUOUS -bor $ES_SYSTEM_REQUIRED)
+    if ($previous -eq 0) {
+        # Reported, not fatal. A run that cannot pin the machine awake is
+        # still worth attempting -- it just might not finish, and the log
+        # should say that was possible.
+        Write-Log "WARN    could not hold the machine awake; a sleep will kill this run"
+    }
+    try {
+        $onBattery = @(Get-CimInstance Win32_Battery -ErrorAction Stop | Where-Object BatteryStatus -eq 1)
+        if ($onBattery.Count -gt 0) {
+            Write-Log "WARN    on battery: Windows may put the machine to sleep part way; plug it in"
+        }
+    } catch {
+        Write-Log "WARN    could not read the battery: $_"
+    }
+}
+
+function Stop-KeepAwake {
+    if ($null -eq $Awake) { return }
+    # Released explicitly. Left set, it would keep the machine awake until the
+    # next reboot -- a worse bug than the one being fixed.
+    [void]$Awake::SetThreadExecutionState($ES_CONTINUOUS)
+}
+
 if (-not (Test-Path $python)) {
     Write-Log "FAILED  no virtualenv at $python"
     exit 1
 }
 
+Start-KeepAwake
 Write-Log "start   ingest"
 $env:PYTHONPATH = $repo
+# Python holds back output that goes to a pipe, by the block. Without this the
+# streaming described below begins when the command has already finished.
+$env:PYTHONUNBUFFERED = "1"
 # 2>&1 because the exchanges' failures arrive on stderr and a log missing them
 # would show a clean run that fetched nothing.
-$output = & $python -m apps.cli.daily --events --alerts --pause 1.0 2>&1
+# Streamed, not collected. Assigning the output to a variable holds every
+# line in memory until the command returns, so a run that is killed part way
+# -- a laptop going to sleep at 19:20, which is the ordinary case here --
+# writes nothing at all. The log then shows the start line and silence, which
+# is indistinguishable from a run that hung. Writing each line as it arrives
+# means whatever the run reached is on disk.
+#
+# Add-Content rather than Tee-Object. Tee-Object in Windows PowerShell 5.1
+# writes UTF-16LE and has no -Encoding parameter, so it produced a log whose
+# streamed sections were "r e c o n c i l i a t i o n :   c l e a n" beside
+# the ASCII lines Write-Log had put there -- one file, two encodings, and the
+# trim at the end reading it back as neither.
+& $python -m apps.cli.daily --events --alerts --pause 1.0 2>&1 |
+    ForEach-Object { Write-Stream $_ }
 $code = $LASTEXITCODE
-
-foreach ($line in $output) { Add-Content -Path $log -Value ("        " + $line) }
 
 if ($code -eq 0) {
     Write-Log "ok      ingest complete"
@@ -53,10 +172,30 @@ if ($code -eq 0) {
     #
     # Only after a clean ingest: a cycle on a stale panel would trade
     # yesterday's prices and record the result as today's.
+    # THE PLANE IS PINNED FOR THIS STEP, and it is pinned rather than assumed.
+    #
+    # `apps.cli.paper` calls `assert_not_live`, which reads the environment of
+    # its own process. On a machine whose .env says live -- which is the state
+    # this repo is heading for -- the cycle refuses, the forward test stops
+    # advancing, and the only evidence is an exit code in a log. M9 needs
+    # thirty sessions and stops counting the night someone arms live trading.
+    #
+    # Setting it here is not dodging the guard, it is answering it: this
+    # process is genuinely not armed, cannot reach a live broker, and says so.
+    # The ingest above is deliberately left alone -- it has no opinion about
+    # the plane and should run under whatever the machine is configured as.
+    $priorEnv = $env:NEUTRON_ENV
+    $priorLive = $env:NEUTRON_LIVE_ENABLED
+    $env:NEUTRON_ENV = "paper"
+    $env:NEUTRON_LIVE_ENABLED = "0"
+
     Write-Log "start   simulation cycle"
-    $cycle = & $python -m apps.cli.paper --top 30 2>&1
+    & $python -m apps.cli.paper --top 30 2>&1 |
+        ForEach-Object { Write-Stream $_ }
     $cycleCode = $LASTEXITCODE
-    foreach ($line in $cycle) { Add-Content -Path $log -Value ("        " + $line) }
+    # The task reports the cycle's failure too. It used to report the ingest's
+    # success, and a halted book looked like a good night.
+    $code = $cycleCode
 
     if ($cycleCode -eq 2) {
         # A reconciliation halt. It survives restarts and only a human clears
@@ -66,7 +205,33 @@ if ($code -eq 0) {
         Write-Log "FAILED  cycle exit $cycleCode"
     } else {
         Write-Log "ok      cycle complete"
+
+        # The drift measurement, appended to the same log as the cycle that
+        # produced it. It is the metric M9 turns on (35), and a number nobody
+        # looks at until the gate is due is a number nobody can explain when
+        # it is. Recorded every night so the series exists rather than a
+        # single reading taken at the end.
+        #
+        # Not gated on being measurable: "6 of 10 sessions" is the honest
+        # state of a run in progress and belongs in the log too.
+        Write-Log "start   drift vs backtest"
+        & $python -m apps.cli.drift --top 30 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        Write-Log "ok      drift recorded"
+
+        # The same names decided once a month, in an account of its own. Its
+        # failure is logged and changes nothing above: it is a comparison, and
+        # the forward test does not depend on it.
+        Write-Log "start   monthly book"
+        & $python -m apps.cli.paper --top 30 --rebalance-every 21 --state-dir paper\monthly 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        if ($LASTEXITCODE -eq 0) { Write-Log "ok      monthly book" }
+        else { Write-Log "WARN    monthly book exit $LASTEXITCODE" }
     }
+
+    # Restored, so nothing after this inherits a plane this block invented.
+    $env:NEUTRON_ENV = $priorEnv
+    $env:NEUTRON_LIVE_ENABLED = $priorLive
 } else {
     # Non-zero means a feed that was due went unfetched. Named rather than
     # swallowed: this is the line someone greps for when a screen looks stale.
@@ -80,4 +245,9 @@ if (Test-Path $log) {
     Set-Content -Path $log -Value $kept
 }
 
+# 2 is a halt. Only a person clears one, so running again tonight cannot help.
+if ($code -eq 0 -or $code -eq 2) { Set-Content -Path $doneFile -Value (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
+
+Stop-KeepAwake
+$mutex.ReleaseMutex()
 exit $code

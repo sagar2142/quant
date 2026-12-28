@@ -21,34 +21,58 @@
 # not woken deliberately: a laptop that starts fetching bhavcopies at quarter
 # past seven while shut in a bag is worse behaviour than a lake that catches up
 # an hour later, and the planner fetches whatever is missing either way.
+#
+# THREE TASKS. `neutron-daily` is the evening run. `neutron-catchup` calls the
+# same script at 20:30, 22:00 and 08:30 and exits at once when the evening run
+# finished; Task Scheduler's own "restart on failure" covers a task that would
+# not start, not one that ran and failed. `neutron-heartbeat` asks at 09:30 and
+# 22:45 whether anything is overdue and says so on the desktop if it is: the
+# evening run cannot report that it did not happen.
+#
+# Pass -Wake on a machine that stays put. It sets WakeToRun, which brings the
+# box out of sleep at 19:15 rather than waiting for someone to open it. It does
+# nothing for a machine that is shut down or hibernated, and nothing for a
+# laptop in a bag except drain it, which is why it is opt-in.
+#
+# KILLED RUNS are a different failure and are fixed in daily_task.ps1, not
+# here. A run that had started was being torn down when the machine slept --
+# exit 0xC000013A, no log line, indistinguishable from a hang. The script now
+# holds the system awake for its own duration. Waking the machine would not
+# have helped that: it was already awake when it started.
 
-param([switch]$Remove)
+param([switch]$Remove, [switch]$Wake)
 
 $ErrorActionPreference = "Stop"
-$name = "neutron-daily"
+$names = "neutron-daily", "neutron-catchup", "neutron-heartbeat"
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $script = Join-Path $repo "ops\deploy\daily_task.ps1"
+$heartbeat = Join-Path $repo "ops\deploy\heartbeat_task.ps1"
 
 if ($Remove) {
-    if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName $name -Confirm:$false
-        Write-Host "removed scheduled task '$name'" -ForegroundColor Yellow
-    } else {
-        Write-Host "no scheduled task named '$name'" -ForegroundColor DarkGray
+    foreach ($name in $names) {
+        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false
+            Write-Host "removed scheduled task '$name'" -ForegroundColor Yellow
+        } else {
+            Write-Host "no scheduled task named '$name'" -ForegroundColor DarkGray
+        }
     }
     exit 0
 }
 
-if (-not (Test-Path $script)) { throw "missing $script" }
+foreach ($needed in $script, $heartbeat) {
+    if (-not (Test-Path $needed)) { throw "missing $needed" }
+}
 
-$action = New-ScheduledTaskAction `
-    -Execute "powershell.exe" `
-    -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$script`"" `
-    -WorkingDirectory $repo
+function New-Action($file, $more = "") {
+    New-ScheduledTaskAction -Execute "powershell.exe" -WorkingDirectory $repo `
+        -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$file`" $more".Trim()
+}
 
-$trigger = New-ScheduledTaskTrigger -Weekly `
-    -DaysOfWeek Monday, Tuesday, Wednesday, Thursday, Friday `
-    -At 19:15
+$weekdays = "Monday", "Tuesday", "Wednesday", "Thursday", "Friday"
+# The morning after a weekday evening, so Friday's is caught on Saturday.
+$mornings = "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+function New-Trigger($days, $at) { New-ScheduledTaskTrigger -Weekly -DaysOfWeek $days -At $at }
 
 # No `-RunOnlyIfNetworkAvailable`: the check is for a *configured* network, not
 # a reachable exchange, so it blocks on a VPN quirk while letting a genuinely
@@ -59,22 +83,54 @@ $trigger = New-ScheduledTaskTrigger -Weekly `
 # KILL a running one the moment the charger comes out. Either way the run is
 # skipped and nothing says so -- the lake simply stops advancing. An ingest is
 # a minute of network, not a render farm.
-$settings = New-ScheduledTaskSettingsSet `
-    -StartWhenAvailable `
-    -DontStopOnIdleEnd `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 2) `
-    -MultipleInstances IgnoreNew
+$settingsArgs = @{
+    StartWhenAvailable        = $true
+    DontStopOnIdleEnd         = $true
+    AllowStartIfOnBatteries   = $true
+    DontStopIfGoingOnBatteries = $true
+    ExecutionTimeLimit        = (New-TimeSpan -Hours 2)
+    MultipleInstances         = "IgnoreNew"
+}
+if ($Wake) { $settingsArgs["WakeToRun"] = $true }
+$settings = New-ScheduledTaskSettingsSet @settingsArgs
 
-Register-ScheduledTask -TaskName $name -Action $action -Trigger $trigger `
-    -Settings $settings -Description "Neutron: fetch every feed's missing sessions" `
-    -Force | Out-Null
+Register-ScheduledTask -TaskName "neutron-daily" -Settings $settings -Force `
+    -Action (New-Action $script) -Trigger (New-Trigger $weekdays "19:15") `
+    -Description "Neutron: fetch every feed's missing sessions" | Out-Null
+Register-ScheduledTask -TaskName "neutron-catchup" -Settings $settings -Force `
+    -Action (New-Action $script "-IfNeeded") `
+    -Trigger (New-Trigger $weekdays "20:30"), (New-Trigger $weekdays "22:00"), (New-Trigger $mornings "08:30") `
+    -Description "Neutron: run the evening job again if it did not finish" | Out-Null
+
+# Never wakes the machine: there is nobody to read the notice.
+$settingsArgs.Remove("WakeToRun")
+$quiet = New-ScheduledTaskSettingsSet @settingsArgs
+Register-ScheduledTask -TaskName "neutron-heartbeat" -Settings $quiet -Force `
+    -Action (New-Action $heartbeat) `
+    -Trigger (New-Trigger $mornings "09:30"), (New-Trigger $weekdays "22:45") `
+    -Description "Neutron: say so if the evening job is overdue" | Out-Null
 
 Write-Host ""
-Write-Host "  registered '$name' -- weekdays 19:15 IST" -ForegroundColor Green
+Write-Host "  registered 'neutron-daily' -- weekdays 19:15 IST" -ForegroundColor Green
+Write-Host "  registered 'neutron-catchup' -- 20:30, 22:00 and 08:30, only if needed" -ForegroundColor Green
+Write-Host "  registered 'neutron-heartbeat' -- 09:30 and 22:45, speaks only if overdue" -ForegroundColor Green
 Write-Host "  runs on battery, and is not stopped by unplugging"
+if ($Wake) {
+    Write-Host "  asks Windows to wake the machine at 19:15 (-Wake)"
+    # Windows has its own switch over the task's, and on a laptop it can be
+    # off. The task then asks and nothing happens, silently.
+    $timers = powercfg /q SCHEME_CURRENT SUB_SLEEP RTCWAKE | Select-String "Power Setting Index: 0x0+$"
+    if (@($timers).Count -gt 0) {
+        Write-Host "  BUT Windows has wake timers turned off, so it will stay asleep." -ForegroundColor Yellow
+        Write-Host "  Allow them under Power Options > Sleep > Allow wake timers," -ForegroundColor Yellow
+        Write-Host "  or leave it plugged in with the lid open." -ForegroundColor Yellow
+    }
+} else {
+    Write-Host "  does not wake the machine; a missed run starts when it next wakes"
+    Write-Host "  pass -Wake for a machine that sleeps but stays plugged in"
+}
+Write-Host "  a run that has started holds the machine awake while it is plugged in"
 Write-Host "  log:    $(Join-Path $repo 'logs\daily.log')"
-Write-Host "  run it: Start-ScheduledTask -TaskName $name"
+Write-Host "  run it: Start-ScheduledTask -TaskName neutron-daily"
 Write-Host "  remove: ops\deploy\install_daily_task.ps1 -Remove"
 Write-Host ""

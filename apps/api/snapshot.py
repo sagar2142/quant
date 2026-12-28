@@ -155,8 +155,13 @@ def book_snapshot(
     day_pnl_pct: Decimal | None = None
     history = store.equity_history()
     if len(history) >= CYCLES_FOR_A_DIFFERENCE:
-        previous = Decimal(history[-2]["equity"])
-        latest = Decimal(history[-1]["equity"])
+        # `str()` because a row is `dict[str, object]`: it carries the
+        # strategy's parameters as a nested mapping alongside the money. The
+        # equity field is written as a decimal string and read back as one --
+        # never through float, which is the whole reason it is a string on
+        # disk (§14.1.2).
+        previous = Decimal(str(history[-2]["equity"]))
+        latest = Decimal(str(history[-1]["equity"]))
         day_pnl = latest - previous
         if previous > 0:
             day_pnl_pct = day_pnl / previous

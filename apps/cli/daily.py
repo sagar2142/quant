@@ -28,9 +28,10 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from apps.cli import ingest_fo, ingest_indices, ingest_nse
+from apps.cli import ingest_delivery, ingest_fo, ingest_holidays, ingest_indices, ingest_nse
 from core.clock import utc_now
 from core.config import settings
+from data.store.delivery import DeliveryStore
 from data.store.derivatives import DerivativesStore
 from data.store.indices import IndexStore
 from data.store.panel import PanelStore
@@ -48,6 +49,7 @@ BACKFILL_COMMAND = {
     "bse": "python -m apps.cli.ingest_nse --venue BSE --start {start}",
     "fo": "python -m apps.cli.ingest_fo --start {start}",
     "indices": "python -m apps.cli.ingest_indices --start {start}",
+    "delivery": "python -m apps.cli.ingest_delivery --start {start}",
 }
 
 
@@ -91,6 +93,8 @@ def held_sessions(feed: Feed, lake: Path) -> list[date]:
             return DerivativesStore(lake).sessions()
         if feed.name == "indices":
             return IndexStore(lake).sessions()
+        if feed.name == "delivery":
+            return DeliveryStore(lake).sessions()
     except OSError:
         return []
     raise KeyError(f"no store for feed {feed.name!r}")
@@ -116,6 +120,10 @@ def run_plan(plan: Plan, lake: Path, pause: float) -> Outcome:
             ok, failed = ingest_fo.fetch_range(DerivativesStore(lake), plan.start, plan.end, pause)
         elif plan.feed.name == "indices":
             ok, failed = ingest_indices.fetch_range(IndexStore(lake), plan.start, plan.end, pause)
+        elif plan.feed.name == "delivery":
+            ok, failed = ingest_delivery.fetch_range(
+                DeliveryStore(lake), plan.start, plan.end, pause
+            )
         else:  # pragma: no cover - FEEDS and this function are edited together
             return Outcome(plan, error=f"no fetcher for feed {plan.feed.name!r}")
     except Exception as exc:  # noqa: BLE001 - one feed must not take down the run
@@ -203,9 +211,23 @@ def _run_cadenced(lake: Path, args: argparse.Namespace) -> None:
 
         ingest_sectors.run(lake_args)
 
-    # Quarterly results: companies report in clusters over the six weeks after
-    # a quarter ends and nothing at all between, so most evenings this asks to
-    # be told the same thing again — but during a season it changes daily.
+    # Current results, every run, from the integrated-filing feed.
+    #
+    # Unconditional and cheap: a week's window is a couple of pages and the
+    # documents in it. Deliberately not behind the staleness check below, which
+    # asks how old the newest filing *held* is — while the archive feed was the
+    # only source, that number stayed eighteen months old however often this
+    # ran. A freshness test that fetching cannot satisfy is not a cadence.
+    if args.integrated:
+        print("\n[integrated] results filed in the last week")
+        from apps.cli import ingest_integrated  # noqa: PLC0415 - only on the cadence
+
+        ingest_integrated.run([*lake_args, "--days", str(args.integrated_days)])
+
+    # The archive: quarterly results up to the December 2024 quarter, which is
+    # where that feed stops. Companies reported in clusters over the six weeks
+    # after a quarter ended — historical now, and refetched only when something
+    # is missing.
     if args.results_after_days and _results_are_stale(lake, args.results_after_days):
         print(f"\n[results] filings older than {args.results_after_days} days")
         from apps.cli import ingest_results  # noqa: PLC0415 - only on the cadence
@@ -273,6 +295,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--no-integrated",
+        dest="integrated",
+        action="store_false",
+        help="Skip the integrated-filing feed, where current results live",
+    )
+    parser.add_argument(
+        "--integrated-days",
+        type=int,
+        default=7,
+        help="Window the integrated feed asks for, in days back from today",
+    )
+    parser.add_argument(
         "--results-after-days",
         type=int,
         default=2,
@@ -290,8 +324,9 @@ def run(argv: list[str] | None = None) -> int:
     now = utc_now()
 
     feeds = [f for f in FEEDS if args.only is None or f.name in args.only]
+    calendar = ingest_holidays.expected_sessions(lake, update=not args.dry_run)
     plans = [
-        plan_feed(feed, held_sessions(feed, lake), now, max_catchup_days=args.max_catchup_days)
+        plan_feed(feed, held_sessions(feed, lake), now, calendar, args.max_catchup_days)
         for feed in feeds
     ]
 
@@ -340,6 +375,7 @@ def run(argv: list[str] | None = None) -> int:
     stale = [o for o in outcomes if not o.ok]
     if stale:
         print(f"\n  {len(stale)} feed(s) due but not ingested: {[o.plan.feed.name for o in stale]}")
+    if any(o.plan.feed.required for o in stale):
         return 1
     return 0
 

@@ -22,6 +22,10 @@ __all__ = ["SEASONALITY_YEARS", "signal_expression"]
 
 SEASONALITY_YEARS = 3
 
+#: How long after a filing the surprise in it is scored, in calendar days. The
+#: published drift runs about sixty sessions; past that the next quarter is due.
+DRIFT_DAYS = 90
+
 
 def _seasonality_expression() -> pl.Expr:
     """Mean return in this calendar month across prior years (Heston-Sadka).
@@ -164,6 +168,28 @@ def _residual_expression(factor: Factor) -> pl.Expr:
             pl.when(pl.col("filing_stale") | (pl.col("revenue") <= 0))
             .then(None)
             .otherwise(pl.col("net_profit") / pl.col("revenue"))
+        )
+
+    if factor is Factor.DELIVERY_SHIFT:
+        # The last week's delivered share against the company's own last
+        # quarter. Its own, because the level is mostly about what kind of
+        # company it is: a utility is always taken home and a favourite of day
+        # traders never is.
+        def share(window: int) -> pl.Expr:
+            delivered = pl.col("delivered_quantity").rolling_sum(window).over(by)
+            return delivered / pl.col("traded_quantity").rolling_sum(window).over(by)
+
+        return share(5) - share(60)
+
+    if factor is Factor.EARNINGS_SURPRISE:
+        # Against the same quarter a year earlier, which removes the season
+        # without needing an analyst's forecast nobody here has. Scaled by the
+        # price on the day it was filed, so the signal does not move with the
+        # drift it is meant to predict.
+        return (
+            pl.when((pl.col("filing_age_days") > DRIFT_DAYS) | (pl.col("filing_close") <= 0))
+            .then(None)
+            .otherwise((pl.col("eps_basic") - pl.col("eps_prior_year")) / pl.col("filing_close"))
         )
 
     if factor is Factor.RESIDUAL_MOMENTUM:

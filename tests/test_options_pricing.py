@@ -178,7 +178,7 @@ class TestImpliedUnderlying:
         """A synthetic chain that satisfies parity exactly at `spot`."""
         import math
 
-        from apps.api.options import _f  # noqa: F401 - import guard only
+        from apps.api.options_chain import as_float  # noqa: F401 - import guard only
 
         rate, years = 0.065, 0.0712
         rows: dict[float, dict[str, dict[str, object]]] = {}
@@ -195,7 +195,7 @@ class TestImpliedUnderlying:
         return rows, years, rate
 
     def test_it_recovers_the_underlying_parity_implies(self) -> None:
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, years, rate = self.chain(spot=1309.0)
         found = implied_underlying(rows, years, rate)
@@ -209,7 +209,7 @@ class TestImpliedUnderlying:
         1430 implied 1316.79 on zero put volume, while every traded strike
         agreed within a rupee.
         """
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, years, rate = self.chain(spot=1309.0)
         rows[1180.0] = {
@@ -222,7 +222,7 @@ class TestImpliedUnderlying:
 
     def test_too_few_traded_pairs_is_refused(self) -> None:
         """A forward from two strikes is a guess with a decimal point."""
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, years, rate = self.chain(spot=1309.0, strikes=(1300, 1320))
         assert implied_underlying(rows, years, rate) is None
@@ -230,7 +230,7 @@ class TestImpliedUnderlying:
     def test_an_inconsistent_chain_is_refused(self) -> None:
         """Quotes that no single underlying explains fall back to the cash
         close, which is biased but known — better than an invented forward."""
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, years, rate = self.chain(spot=1309.0)
         for i, k in enumerate(sorted(rows)):
@@ -238,7 +238,7 @@ class TestImpliedUnderlying:
         assert implied_underlying(rows, years, rate) is None
 
     def test_expired_contracts_have_no_forward(self) -> None:
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, _years, rate = self.chain()
         assert implied_underlying(rows, 0.0, rate) is None
@@ -247,7 +247,7 @@ class TestImpliedUnderlying:
         """The point of the whole exercise. Priced against the parity
         underlying, a call and a put on the same strike must return the same
         implied volatility — it is the same contract seen from two sides."""
-        from apps.api.options import implied_underlying
+        from apps.api.options_chain import implied_underlying
 
         rows, years, rate = self.chain(spot=1309.0)
         spot = implied_underlying(rows, years, rate)

@@ -19,21 +19,17 @@ will compare against tomorrow.
 
 from __future__ import annotations
 
-from decimal import Decimal
-from functools import lru_cache
 from pathlib import Path
 
-import polars as pl
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from apps.api.account_book import live_snapshot
 from apps.api.auth import ReadAccess
 from apps.api.limits import LimitRow, limit_rows
-from apps.api.paper_status import PaperStatus, paper_status_of
-from apps.api.snapshot import book_snapshot
-from core.instruments import InstrumentId
+from apps.api.marks import _symbol_map
+from apps.api.sessions import SessionCookie
 from data.feeds.quotes import fetch_quotes
-from trading.paper.state import PaperStateStore, StateCorruptError
 from trading.risk.limits import RiskLimits
 
 __all__ = ["build_book_router"]
@@ -76,6 +72,14 @@ class PositionRow(BaseModel):
     #: "not measured", not "in no group": the concentration limit is unchecked
     #: for that position rather than cleared.
     cluster: str = ""
+    #: The session `last_price` was struck in. Null when no price is known at
+    #: all and the figure is what was paid.
+    price_date: str | None = None
+    #: True when the share did not trade in the newest session, so this value is
+    #: not today's and the simulation will not trade it.
+    price_is_old: bool = False
+    #: True when NSE has moved it to trade-for-trade.
+    restricted: bool = False
 
 
 class BookResponse(BaseModel):
@@ -121,213 +125,93 @@ def build_book_router(marks_source: object | None = None) -> APIRouter:
     router = APIRouter(tags=["book"])
 
     @router.get("/risk/limits", dependencies=[ReadAccess])
-    def risk_limits() -> list[LimitRow]:
+    def risk_limits(session: SessionCookie = None) -> list[LimitRow]:
         """What the engine enforces, and where the book currently sits.
 
         Read from `RiskLimits()` rather than a config file, because that is the
         object the engine is constructed with. A screen showing limits the
         engine does not use would be worse than showing none.
 
-        Observations come from the paper state, and are null for the limits
-        that are decided per order rather than held by a portfolio.
+        Observations come from the connected account, and are null for the
+        limits decided per order rather than held by a portfolio — and null
+        throughout when no broker is connected, because an unread book has no
+        exposure rather than no exposure.
         """
-        return limit_rows(
-            RiskLimits(), book_snapshot(DEFAULT_STATE_DIR, _latest_marks(marks_source))
-        )
+        return limit_rows(RiskLimits(), live_snapshot(session))
 
     @router.get("/book", response_model=BookResponse, dependencies=[ReadAccess])
-    def book() -> BookResponse:
-        """The paper account, marked to the latest panel close."""
-        store = PaperStateStore(DEFAULT_STATE_DIR)
-        if not store.exists():
+    def book(session: SessionCookie = None) -> BookResponse:
+        """Positions the connected broker holds, or none.
+
+        **Not the forward test.** This read the paper book, so a console with
+        no broker showed a position list, a cash balance and an equity figure
+        from a simulated ten lakh. The forward test's own book is at
+        `/paper/book`, where it reads as research rather than as an account.
+        """
+        snapshot = live_snapshot(session)
+        if not snapshot.present:
             return _empty_book()
 
-        try:
-            state = store.restore()
-        except StateCorruptError:
-            # A corrupt file is reported as absent rather than crashing the
-            # console. The CLI is where that gets diagnosed; a monitoring
-            # surface that 500s on bad state tells you less than one that says
-            # "nothing here".
-            return _empty_book()
+        from apps.api.trade_account import broker_for  # noqa: PLC0415
 
-        marks = _latest_marks(marks_source)
         symbols = _symbol_map(marks_source)
-        held = tuple(i for i, p in state.portfolio.positions.items() if not p.is_flat)
-        clusters = _clusters_for(marks_source, held)
-        rows: list[PositionRow] = []
-        position_value = Decimal(0)
-
-        for instrument_id, position in sorted(state.portfolio.positions.items()):
-            if position.is_flat:
-                continue
-            last = marks.get(instrument_id, position.average_price)
-            value = position.market_value(last)
-            position_value += value
-            rows.append(
-                PositionRow(
-                    instrument_id=str(instrument_id),
-                    symbol=symbols.get(instrument_id, str(instrument_id)),
-                    quantity=float(position.quantity),
-                    average_price=float(position.average_price),
-                    last_price=float(last),
-                    market_value=float(value),
-                    unrealised_pnl=float(position.unrealised_pnl(last)),
-                    weight_pct=0.0,
-                    cluster=clusters.get(instrument_id, ""),
-                )
+        rows = [
+            PositionRow(
+                instrument_id=str(held.instrument_id),
+                symbol=symbols.get(held.instrument_id, str(held.instrument_id)),
+                quantity=float(held.quantity),
+                average_price=float(held.average_price),
+                last_price=float(held.average_price),
+                market_value=float(held.quantity * held.average_price),
+                unrealised_pnl=0.0,
+                weight_pct=0.0,
+                cluster="",
             )
-
-        equity = state.portfolio.cash + position_value
+            for held in broker_for(session).positions()
+        ]
+        equity = float(snapshot.equity or 0)
         if equity > 0:
             rows = [
-                row.model_copy(update={"weight_pct": row.market_value / float(equity)})
-                for row in rows
+                row.model_copy(update={"weight_pct": row.market_value / equity}) for row in rows
             ]
-
         return BookResponse(
             positions=rows,
-            cash=float(state.portfolio.cash),
-            equity=float(equity),
-            realised_pnl=float(state.portfolio.realised_pnl),
-            unrealised_pnl=sum(r.unrealised_pnl for r in rows),
-            fees_paid=float(state.portfolio.fees_paid),
-            cycles=state.cycles,
-            last_session=state.last_session.isoformat() if state.last_session else None,
-            halted=state.halted,
-            halt_reason=state.halt_reason,
+            cash=float(snapshot.cash or 0),
+            equity=equity,
+            # Realised P&L, fees and a cycle count belong to a run this system
+            # kept the books for. A broker account it merely reads has none of
+            # that history here, and inventing zeros would read as "nothing has
+            # happened" on an account that has traded for years.
+            realised_pnl=0.0,
+            unrealised_pnl=0.0,
+            fees_paid=0.0,
+            cycles=0,
+            last_session=None,
+            halted=False,
+            halt_reason="",
             absent=False,
         )
 
-    _register_logs(router, marks_source)
-
-    return router
-
-
-def _clusters_for(source: object | None, held: tuple[InstrumentId, ...]) -> dict[InstrumentId, str]:
-    """Correlation groups over the names currently held.
-
-    Computed for the book rather than the whole panel: the concentration limit
-    is about what you are holding, and clustering three thousand names to label
-    nine of them would cost seconds per request for no extra information.
-    """
-    if not held:
-        return {}
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
-    from quant.analytics.clusters import assign_clusters  # noqa: PLC0415
-
-    try:
-        history = source if isinstance(source, pl.DataFrame) else _panel()
-        return assign_clusters(history, held)
-    except Exception:  # noqa: BLE001 - a monitoring surface must not 500 on data
-        return {}
-
-
-def _symbol_map(source: object | None) -> dict[InstrumentId, str]:
-    """Current venue symbol per instrument, for display only.
-
-    An `instrument_id` is `NSE:INE340A01012`, so taking the last colon-segment
-    yielded the ISIN and the Positions screen listed twelve-character ISINs
-    where an operator expects BIRLACORPN. Resolved from the panel instead.
-
-    Display only, and deliberately so: §3.3 is explicit that a symbol is not
-    identity. The `instrument_id` remains the key everywhere it matters, and a
-    name whose ticker cannot be resolved falls back to showing the id rather
-    than an empty cell.
-    """
-    return _resolve(source)[1]
-
-
-def _latest_marks(source: object | None) -> dict[InstrumentId, Decimal]:
-    """Most recent close per instrument, for marking the book.
-
-    Falls back to an empty map when the panel cannot be read: positions then
-    show at cost, which is visibly wrong rather than invisibly stale.
-    """
-    return _resolve(source)[0]
-
-
-def _tail(history: pl.DataFrame) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    """Last close and last symbol per instrument, in a single pass.
-
-    Both maps come from the same sort because they answer the same question of
-    the same rows. Computing them separately sorted 3.3M rows twice for one
-    screen.
-    """
-    latest = (
-        history.sort("event_time")
-        .group_by("instrument_id")
-        .agg(pl.col("close").last(), pl.col("symbol").last())
-    )
-    marks = {
-        InstrumentId(i): Decimal(str(c))
-        for i, c in zip(latest["instrument_id"], latest["close"], strict=True)
-    }
-    symbols = {
-        InstrumentId(i): str(s)
-        for i, s in zip(latest["instrument_id"], latest["symbol"], strict=True)
-    }
-    return marks, symbols
-
-
-@lru_cache(maxsize=1)
-def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    """`_tail` over the shared panel, computed once per process.
-
-    **The console polls once a second**, and three endpoints now need these
-    maps. Sorting 3.3M rows per request meant three full sorts per second for a
-    result that cannot change until the lake is re-ingested and the process
-    restarts — the same reasoning that caches `_panel` itself.
-    """
-    from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
-
-    return _tail(_panel())
-
-
-def _resolve(
-    source: object | None,
-) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    """Marks and symbols, from an injected panel or the cached one.
-
-    An injected frame is a test fixture and is never cached — caching it would
-    leak one test's panel into the next.
-    """
-    try:
-        if isinstance(source, pl.DataFrame):
-            return _tail(source)
-        return _cached_tail()
-    except Exception:  # noqa: BLE001 - a monitoring surface must not 500 on data
-        return {}, {}
-
-
-def _register_logs(router: APIRouter, marks_source: object | None) -> None:
-    """The append-only paper logs, plus the reconciliation verdict.
-
-    Split out of `build_book_router` to keep it under the complexity lint,
-    the same way `analytics` registers its groups.
-    """
-
     @router.get("/equity", dependencies=[ReadAccess])
-    def equity_curve() -> list[dict[str, str]]:
-        """One row per completed cycle. This is the M9 six-week clock (§M9)."""
-        return PaperStateStore(DEFAULT_STATE_DIR).equity_history()
+    def equity_curve() -> list[dict[str, object]]:
+        """One row per completed cycle. This is the M9 six-week clock (§M9).
 
-    @router.get("/paper/status", response_model=PaperStatus, dependencies=[ReadAccess])
-    def paper_status() -> PaperStatus:
-        """Whether the paper cycle is running, and how far the M9 clock has run.
-
-        The console could say which plane was *armed* — environment, live flag,
-        the four gates — but nothing said whether the scheduled cycle was
-        actually running. Those are different questions with the same answer
-        shape, and the one that goes wrong silently is this one: a workflow that
-        stopped firing looks exactly like a quiet market until someone counts
-        the sessions.
+        `dict[str, object]`, not `dict[str, str]`. The row carries the
+        strategy's parameters as a nested object so drift can be computed
+        against the spec a cycle actually ran under, and the narrower
+        annotation turned every request into a 500 the moment the first cycle
+        wrote one — a response the endpoint produced correctly and then refused
+        to serialise.
         """
-        return paper_status_of(PaperStateStore(DEFAULT_STATE_DIR))
+        # The live account keeps no equity history yet, so this is empty until
+        # one is recorded. The paper book's curve is research and lives at
+        # `/paper/equity`; serving it here is what made a console with no
+        # broker draw a P&L line nobody had funded.
+        return []
 
     @router.get("/quotes", dependencies=[ReadAccess])
     def quotes(symbols: str = "") -> dict[str, object]:
-        """Delayed last-traded prices for display only.
+        """Last-traded prices for display only.
 
         **Never mixed into the panel.** Everything in `quant/` and `engine/`
         reads rows carrying a `receive_time`, so a decision can only see what
@@ -337,7 +221,7 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
         mid-session is not reading last night's close without knowing it.
 
         Every quote carries the age of the price itself, from the vendor's own
-        timestamp. A delayed quote presented as live is worse than no quote.
+        timestamp. An old quote presented as live is worse than no quote.
         """
         wanted = tuple(s for s in (symbols or "").split(",") if s.strip())
         if not wanted:
@@ -365,15 +249,13 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
         log stores `instrument_id` and a symbol is not identity (§3.3). A name
         renamed since it traded shows the ticker every other screen shows.
         """
-        symbols = _symbol_map(marks_source)
-        rows = PaperStateStore(DEFAULT_STATE_DIR).fill_history(limit=max(0, limit))
-        return [
-            {**row, "symbol": symbols.get(InstrumentId(row["instrument_id"]), row["instrument_id"])}
-            for row in rows
-        ]
+        # Empty until a broker is connected and has executed something. The
+        # forward test's own fills are at `/paper/fills`.
+        _ = limit
+        return []
 
     @router.get("/reconciliation", dependencies=[ReadAccess])
-    def reconciliation() -> ReconciliationResponse:
+    def reconciliation(session: SessionCookie = None) -> ReconciliationResponse:
         """Whether the last cycle's reconciliation found anything.
 
         The console previously rendered "Broker and internal records agree."
@@ -382,11 +264,16 @@ def _register_logs(router: APIRouter, marks_source: object | None) -> None:
         is worse than showing nothing: it is the screen an operator would look
         at to decide a break had cleared.
         """
-        snapshot = book_snapshot(DEFAULT_STATE_DIR)
+        # `checked=False` with no broker connected: nothing has been compared,
+        # which is not the same as a comparison that found nothing. The forward
+        # test's own reconciliation is reported by `/paper/status`.
+        snapshot = live_snapshot(session)
         return ReconciliationResponse(
-            checked=snapshot.present and snapshot.cycles > 0,
-            halted=snapshot.halted,
-            halt_reason=snapshot.halt_reason,
-            cycles=snapshot.cycles,
-            breaks=snapshot.breaks,
+            checked=False,
+            halted=False,
+            halt_reason="" if snapshot.present else "no broker connected",
+            cycles=0,
+            breaks=[],
         )
+
+    return router

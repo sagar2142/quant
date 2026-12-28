@@ -178,7 +178,7 @@ class TestTradeUsesThem:
         client, _, account = keys
         store(client)
 
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(trade, "account_credentials", trade.account_credentials)
         monkeypatch.setattr(
@@ -190,7 +190,7 @@ class TestTradeUsesThem:
         assert found.api_secret.reveal() == API_SECRET
 
     def test_no_account_means_no_account_credentials(self, monkeypatch) -> None:
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(
             "apps.api.accounts.current_account", lambda _session: None, raising=False
@@ -204,11 +204,93 @@ class TestTradeUsesThem:
         client, _, account = keys
         store(client)
 
-        from apps.api import trade
+        from apps.api import trade_gates as trade
 
         monkeypatch.setattr(
             "apps.api.accounts.current_account", lambda _session: account, raising=False
         )
-        gate = trade._credential_gate("any-session")
+        gate = trade.credential_gate("any-session")
         assert gate.ready is True
         assert "connected" in gate.detail.lower()
+
+
+class TestAnEmptyFieldKeepsWhatIsStored:
+    """The handler replaced the whole entry.
+
+    So a form submitted to change one value wiped the other two. The broker
+    shows the secret once when the key is created and never again, which makes
+    that not an inconvenience but the credential gone. It also made an access
+    token unstorable on its own -- and a stored token is the only way back in
+    once the daily mint limit has been spent.
+    """
+
+    def entry(self) -> dict[str, str]:
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+
+        return _merge_entry(
+            {},
+            BrokerKeysRequest(
+                broker="groww", api_key="a-key", api_secret="a-secret", access_token=""
+            ),
+        )
+
+    def test_a_token_can_be_added_without_retyping_the_secret(self) -> None:
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+        from core.vault import decrypt
+
+        held = self.entry()
+        after = _merge_entry(
+            held,
+            BrokerKeysRequest(broker="groww", api_key="", api_secret="", access_token="minted"),
+        )
+        assert decrypt(after["api_key"]) == "a-key"
+        assert decrypt(after["api_secret"]) == "a-secret"
+        assert decrypt(after["access_token"]) == "minted"
+
+    def test_an_untouched_field_is_carried_across_byte_for_byte(self) -> None:
+        """Not decrypted and re-encrypted. A field nobody edited should be the
+        same ciphertext afterwards."""
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+
+        held = self.entry()
+        after = _merge_entry(
+            held,
+            BrokerKeysRequest(broker="groww", api_key="", api_secret="", access_token="minted"),
+        )
+        assert after["api_key"] == held["api_key"]
+        assert after["api_secret"] == held["api_secret"]
+
+    def test_a_hint_stays_with_the_field_it_describes(self) -> None:
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+
+        held = self.entry()
+        after = _merge_entry(
+            held,
+            BrokerKeysRequest(broker="groww", api_key="", api_secret="", access_token="abcdefgh"),
+        )
+        assert after["api_key_hint"] == held["api_key_hint"]
+        assert after["access_token_hint"].endswith("efgh")
+
+    def test_replacing_the_key_replaces_its_hint_too(self) -> None:
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+        from core.vault import decrypt
+
+        held = self.entry()
+        after = _merge_entry(
+            held,
+            BrokerKeysRequest(broker="groww", api_key="a-new-key-9999", api_secret=""),
+        )
+        assert decrypt(after["api_key"]) == "a-new-key-9999"
+        assert after["api_key_hint"].endswith("9999")
+        # And the secret it did not mention survives.
+        assert decrypt(after["api_secret"]) == "a-secret"
+
+    def test_nothing_stored_and_nothing_supplied_leaves_no_key(self) -> None:
+        """The handler turns this into a 422 rather than storing an empty
+        credential that would fail later at the venue."""
+        from apps.api.broker_keys import BrokerKeysRequest, _merge_entry
+
+        after = _merge_entry(
+            {}, BrokerKeysRequest(broker="groww", api_key="", api_secret="", access_token="x")
+        )
+        assert after["api_key"] == ""

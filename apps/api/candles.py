@@ -21,7 +21,7 @@ more returns an error, so this refuses first, naming the limit it hit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
@@ -49,11 +49,10 @@ class Interval:
 
 #: Intervals offered, in the order a chart should show them.
 INTERVALS: tuple[Interval, ...] = (
-    Interval("1m", "1m", 1, 7, 90, False),
-    Interval("5m", "5m", 5, 15, 90, False),
-    Interval("10m", "10m", 10, 30, 90, False),
-    Interval("1h", "1H", 60, 150, 90, False),
-    Interval("4h", "4H", 240, 365, 90, False),
+    Interval("1m", "1m", 1, 7, 7, False),
+    Interval("5m", "5m", 5, 60, 60, False),
+    Interval("15m", "15m", 15, 60, 60, False),
+    Interval("1h", "1H", 60, 60, 60, False),
     Interval("1d", "1D", 1440, None, None, True),
     Interval("1w", "1W", 10080, None, None, True),
 )
@@ -85,25 +84,40 @@ class CandleResponse(BaseModel):
     volume: list[float]
 
 
-def _broker_available() -> tuple[bool, str]:
-    """Whether intraday can be fetched at all, and why not when it cannot."""
-    from apps.api.trade import live_gates  # noqa: PLC0415 - avoids an import cycle
-    from trading.risk.engine import RiskEngine  # noqa: PLC0415
+def _intraday_available(interval: Interval) -> tuple[bool, str]:
+    """Whether intraday can be fetched, and why not when it cannot.
 
-    blocked = [gate for gate in live_gates(RiskEngine()) if not gate.ready]
-    if not blocked:
+    **Nothing to do with the broker any more.** This asked `live_gates` first
+    -- live environment, live flag, credentials, kill switch -- so charting a
+    one-minute bar required the system to be armed for real trading, and the
+    reason it gave pointed at a setting the operator should not change. It
+    then asked `credential_gate`, which was right while Groww was the source
+    and wrong the moment it stopped being one.
+
+    Candles now come from Yahoo, which wants no credentials, no account and no
+    plane. So the only question left is whether the source publishes this
+    interval, and the answer does not depend on who is asking.
+    """
+    from data.feeds.yahoo_candles import YAHOO_INTERVALS  # noqa: PLC0415 - avoids a cycle
+
+    if interval.key in YAHOO_INTERVALS:
         return True, "available"
-    return False, f"needs a broker connection ({blocked[0].name})"
+    return False, f"{interval.label} is not published by the candle source"
 
 
 def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
     """Daily and weekly, from the stored panel."""
     import polars as pl  # noqa: PLC0415
 
-    from apps.api.analytics import _panel, _venue, _windowed  # noqa: PLC0415
-    from apps.cli.terminal import load_actions, series_for  # noqa: PLC0415
+    from apps.api.actions_source import load_actions  # noqa: PLC0415
+    from apps.api.panel_source import (  # noqa: PLC0415
+        _panel,
+        _windowed,
+        venue_or_422,
+    )
+    from apps.cli.terminal import series_for  # noqa: PLC0415
 
-    history = _windowed(_panel(_venue(venue)), sessions)
+    history = _windowed(_panel(venue_or_422(venue)), sessions)
     name = symbol.upper()
     rows = series_for(history, name, load_actions(history, [name]))
     if rows.is_empty():
@@ -140,15 +154,24 @@ def _from_panel(symbol: str, venue: str, sessions: int, interval: Interval) -> C
     )
 
 
-def _from_broker(symbol: str, venue: str, sessions: int, interval: Interval) -> CandleResponse:
-    """Intraday, from the broker."""
-    usable, reason = _broker_available()
+def _from_yahoo(
+    symbol: str,
+    venue: str,
+    sessions: int,
+    interval: Interval,
+) -> CandleResponse:
+    """Intraday, from Yahoo.
+
+    Takes no session, because it needs no account. Everything that moves money
+    still goes to Groww; this is the one read it does not sell.
+    """
+    usable, reason = _intraday_available(interval)
     if not usable:
         raise HTTPException(
             status_code=409,
             detail=(
-                f"{interval.label} candles are intraday, and the stored panel holds daily bars "
-                f"only. They come from the broker, which is not connected: {reason}."
+                f"{interval.label} candles are intraday and the stored panel holds daily "
+                f"bars only: {reason}."
             ),
         )
 
@@ -167,24 +190,36 @@ def _from_broker(symbol: str, venue: str, sessions: int, interval: Interval) -> 
             detail=f"{interval.label} history goes back {interval.history_days} days.",
         )
 
-    end = utc_now()
-    start = end - timedelta(days=span_days)
+    from data.feeds.yahoo_candles import CandleFetchError, fetch_candles  # noqa: PLC0415
 
-    from apps.api.trade import _broker  # noqa: PLC0415
+    try:
+        candles = fetch_candles(symbol, interval.key, span_days, venue)
+    except CandleFetchError as exc:
+        # The source could not answer. 502 because this server is fine and the
+        # one upstream of it is not -- and the message carries its words, so an
+        # operator is told who refused rather than left with a bare failure.
+        raise HTTPException(
+            status_code=502,
+            detail=f"{interval.label} candles come from Yahoo, which could not answer: {exc}",
+        ) from exc
 
-    broker = _broker()
-    rows = broker.candles(  # type: ignore[attr-defined]
-        symbol.upper(),
-        start.strftime("%Y-%m-%d %H:%M:%S"),
-        end.strftime("%Y-%m-%d %H:%M:%S"),
-        interval.minutes,
+    rows = list(
+        zip(
+            candles.timestamps,
+            candles.open,
+            candles.high,
+            candles.low,
+            candles.close,
+            candles.volume,
+            strict=True,
+        )
     )
 
     return CandleResponse(
         symbol=symbol.upper(),
         venue=venue.upper(),
         interval=interval.key,
-        source="broker",
+        source="yahoo",
         dates=[datetime.fromtimestamp(row[0], tz=utc_now().tzinfo).isoformat() for row in rows],
         open=[row[1] for row in rows],
         high=[row[2] for row in rows],
@@ -202,13 +237,18 @@ def build_candles_router() -> APIRouter:
     def intervals() -> list[IntervalInfo]:
         """Which candle sizes exist, and which are usable right now.
 
-        Reported rather than assumed by the console: intraday depends on a
-        broker connection, and a chart offering a 1-minute button that silently
-        returns nothing is worse than one that says why it is unavailable.
+        Reported rather than assumed by the console: a chart offering a button
+        that silently returns nothing is worse than one that says why it is
+        unavailable.
+
+        No session argument any more. This depended on the signed-in account
+        while intraday came from the broker, and the answer is now the same for
+        everyone -- Yahoo asks for no credentials.
         """
-        usable, reason = _broker_available()
-        return [
-            IntervalInfo(
+
+        def described(interval: Interval) -> IntervalInfo:
+            usable, reason = _intraday_available(interval)
+            return IntervalInfo(
                 key=interval.key,
                 label=interval.label,
                 minutes=interval.minutes,
@@ -222,8 +262,8 @@ def build_candles_router() -> APIRouter:
                     else (f"{interval.history_days} days of history" if usable else reason)
                 ),
             )
-            for interval in INTERVALS
-        ]
+
+        return [described(interval) for interval in INTERVALS]
 
     @router.get(
         "/security/{symbol}/candles", response_model=CandleResponse, dependencies=[ReadAccess]
@@ -244,6 +284,6 @@ def build_candles_router() -> APIRouter:
 
         if chosen.from_panel:
             return _from_panel(symbol, venue, sessions, chosen)
-        return _from_broker(symbol, venue, sessions, chosen)
+        return _from_yahoo(symbol, venue, sessions, chosen)
 
     return router

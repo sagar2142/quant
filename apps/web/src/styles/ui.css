@@ -1,0 +1,595 @@
+/* The pieces the reading pages are made of: page, card, figures, badges. */
+
+/* ── a page that scrolls, with tabs that do not ──────────────────────── */
+
+.deskspace {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.deskspace-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+.deskspace-body > * {
+  height: 100%;
+}
+
+.tabstrip {
+  align-items: stretch;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-1);
+  overflow-x: auto;
+  padding: 0 calc(var(--space-6) - var(--space-3));
+  scrollbar-width: none;
+}
+.tab {
+  background: transparent;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex: 0 0 auto;
+  font-size: var(--text-sm);
+  height: 42px;
+  padding: 2px var(--space-3) 0;
+  white-space: nowrap;
+}
+.tab:hover {
+  color: var(--text-primary);
+}
+.tab.on {
+  border-bottom-color: var(--text-primary);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+.tab:focus-visible {
+  outline-offset: -3px;
+}
+.tab-break {
+  align-self: center;
+  background: var(--border-strong);
+  flex: 0 0 1px;
+  height: 16px;
+  margin: 0 var(--space-2);
+}
+.tabstrip-end {
+  align-items: center;
+  display: flex;
+  gap: var(--space-2);
+  margin-left: auto;
+  padding-right: var(--space-3);
+}
+
+.page {
+  height: 100%;
+  overflow-y: auto;
+  padding: var(--space-6);
+}
+.page-inner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  margin: 0 auto;
+  max-width: 1240px;
+}
+.columns {
+  align-items: start;
+  display: grid;
+  gap: var(--space-6);
+  grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr);
+}
+.columns > * {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-6);
+  min-width: 0;
+}
+.halves {
+  align-items: start;
+  display: grid;
+  gap: var(--space-6);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+
+/* ── card ────────────────────────────────────────────────────────────── */
+
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  min-width: 0;
+}
+.card-head {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-4) var(--space-5) 0;
+}
+.card-head h2 {
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.card-head .aside {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  margin-left: auto;
+}
+.card-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-3) var(--space-5) var(--space-5);
+}
+/* In line with the card's own heading. */
+.card > .empty {
+  padding: var(--space-3) var(--space-5) var(--space-5);
+}
+/* Tables run to the card's edges; their own cells carry the margin. */
+.card-table {
+  margin-top: var(--space-2);
+  overflow-x: auto;
+  padding-bottom: var(--space-2);
+}
+.card-table th:first-child,
+.card-table td:first-child {
+  padding-left: var(--space-5);
+}
+.card-table th:last-child,
+.card-table td:last-child {
+  padding-right: var(--space-5);
+}
+.prose {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  max-width: 72ch;
+}
+.prose strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.actions {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* ── figures ─────────────────────────────────────────────────────────── */
+
+.hero {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--space-4);
+}
+.hero-value {
+  font-size: var(--text-hero);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+.hero-change {
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+.hero-change small {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+
+.stats,
+.stat-row,
+.ticket-figures {
+  display: grid;
+  gap: var(--space-4) var(--space-5);
+  grid-template-columns: repeat(auto-fit, minmax(118px, 1fr));
+}
+.stats.compact {
+  gap: var(--space-2) var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
+}
+.stat,
+.ticket-figures > div {
+  min-width: 0;
+}
+.stat dt,
+.stat-label,
+.ticket-figures dt {
+  color: var(--text-secondary);
+  font-size: var(--text-xs);
+}
+.stat dt::first-letter,
+.stat-label::first-letter {
+  text-transform: uppercase;
+}
+.stat dd,
+.stat-value,
+.ticket-figures dd {
+  font-size: 15px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  line-height: 1.45;
+}
+.stat small {
+  color: var(--text-secondary);
+  display: block;
+  font-size: var(--text-xs);
+}
+.ticket-figures dd.warn {
+  color: var(--warn);
+}
+
+/* ── state: always a word, with colour as the second cue ─────────────── */
+
+.badge {
+  border-radius: 20px;
+  display: inline-block;
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 20px;
+  padding: 0 var(--space-2);
+  white-space: nowrap;
+}
+.badge,
+.badge.blocked,
+.badge.plain {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+.badge.live,
+.badge.good {
+  background: color-mix(in srgb, var(--profit) 15%, var(--bg-surface));
+  color: var(--profit);
+}
+.badge.warn {
+  background: color-mix(in srgb, var(--warn) 15%, var(--bg-surface));
+  color: var(--warn);
+}
+.badge.bad {
+  background: color-mix(in srgb, var(--critical) 13%, var(--bg-surface));
+  color: var(--critical);
+}
+
+/* ── what needs attention ────────────────────────────────────────────── */
+
+.headline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+.headline h2 {
+  font-size: 26px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+}
+.headline p {
+  color: var(--text-secondary);
+}
+
+.notices {
+  list-style: none;
+  padding: 0;
+}
+.notice {
+  align-items: start;
+  display: grid;
+  gap: 2px var(--space-4);
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  padding: var(--space-4) var(--space-5);
+}
+.notice + .notice {
+  border-top: 1px solid var(--border);
+}
+.notice h3 {
+  font-size: var(--text-md);
+  font-weight: 500;
+}
+.notice p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  max-width: 78ch;
+}
+
+.rows {
+  list-style: none;
+  padding: 0;
+}
+.rows > li {
+  align-items: baseline;
+  border-top: 1px solid var(--border);
+  display: flex;
+  font-size: var(--text-sm);
+  gap: var(--space-3);
+  justify-content: space-between;
+  padding: 10px 0;
+}
+.rows > li:first-child {
+  border-top: 0;
+}
+.rows .what {
+  align-items: baseline;
+  display: inline-flex;
+  gap: 10px;
+}
+.rows .value {
+  color: var(--text-secondary);
+  text-align: right;
+}
+
+/* ── one share, one answer ───────────────────────────────────────────── */
+
+.decision {
+  border-left: 4px solid var(--border-strong);
+  display: grid;
+  gap: var(--space-4) var(--space-8);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  padding: var(--space-5);
+}
+.decision[data-answer="hold"] {
+  border-left-color: var(--profit);
+}
+.proof {
+  align-content: start;
+  color: var(--text-secondary);
+  display: grid;
+  font-size: var(--text-sm);
+  gap: var(--space-2);
+  justify-items: start;
+}
+.rows > .check-row {
+  align-items: center;
+}
+.check-row strong,
+.signal-row strong {
+  font-weight: 500;
+}
+.check-row small {
+  color: var(--text-secondary);
+  display: block;
+  font-size: var(--text-sm);
+}
+.check-row .badge {
+  flex: none;
+}
+.rows > .signal-row {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+}
+.signal-head {
+  align-items: center;
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+
+.amount-form {
+  align-items: end;
+  display: flex;
+  gap: var(--space-3);
+}
+.amount-form label {
+  color: var(--text-secondary);
+  display: grid;
+  font-size: var(--text-xs);
+  gap: 2px;
+}
+.reasons small {
+  color: var(--text-secondary);
+  display: block;
+  font-size: var(--text-xs);
+  max-width: 40ch;
+  white-space: normal;
+}
+
+/* ── progress towards a count ────────────────────────────────────────── */
+
+.meter {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.meter-track {
+  background: var(--bg-selected);
+  border-radius: 4px;
+  height: 8px;
+  overflow: hidden;
+}
+.meter-fill {
+  background: var(--text-primary);
+  border-radius: 4px;
+  height: 100%;
+}
+.meter p {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+/* ── line chart ──────────────────────────────────────────────────────── */
+
+.plot {
+  position: relative;
+}
+.plot svg {
+  display: block;
+  overflow: visible;
+  width: 100%;
+}
+.plot text {
+  fill: var(--chart-axis);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.plot-tip {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  box-shadow: var(--shadow-menu);
+  font-size: var(--text-xs);
+  min-width: 170px;
+  padding: var(--space-2) var(--space-3);
+  pointer-events: none;
+  position: absolute;
+  top: 0;
+  z-index: 2;
+}
+.plot-tip b {
+  display: block;
+  font-weight: 500;
+}
+.plot-tip div {
+  align-items: center;
+  display: flex;
+  gap: 6px;
+}
+.plot-tip div > span:last-child {
+  font-weight: 500;
+  margin-left: auto;
+  padding-left: var(--space-3);
+}
+.legend {
+  color: var(--text-secondary);
+  display: flex;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+  gap: var(--space-1) var(--space-4);
+}
+.legend > span {
+  align-items: center;
+  display: inline-flex;
+  gap: 6px;
+}
+.legend-key {
+  border-radius: 2px;
+  display: inline-block;
+  flex: 0 0 auto;
+  height: 3px;
+  width: 14px;
+}
+
+/* ── questions and sign-offs: a list you open one item of ────────────── */
+
+.entry {
+  border-top: 1px solid var(--border);
+}
+.entry:first-child {
+  border-top: 0;
+}
+.entry > summary {
+  align-items: baseline;
+  cursor: pointer;
+  display: grid;
+  gap: 2px var(--space-3);
+  grid-template-columns: 14px minmax(0, 1fr) auto;
+  list-style: none;
+  padding: var(--space-4) var(--space-5);
+}
+.entry > summary::-webkit-details-marker {
+  display: none;
+}
+.entry > summary::before {
+  color: var(--text-tertiary);
+  content: "›";
+  transition: transform var(--transition);
+}
+.entry[open] > summary::before {
+  transform: rotate(90deg);
+}
+.entry > summary:hover {
+  background: var(--bg-hover);
+}
+.entry-title {
+  font-weight: 500;
+}
+.entry-sub {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  grid-column: 2 / -1;
+}
+.entry-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: 0 var(--space-5) var(--space-5) calc(var(--space-5) + 26px);
+}
+.terms {
+  display: grid;
+  font-size: var(--text-sm);
+  gap: 10px var(--space-5);
+  grid-template-columns: 150px minmax(0, 72ch);
+}
+.terms dt {
+  color: var(--text-secondary);
+}
+.sign-form {
+  align-items: end;
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) auto;
+  max-width: 720px;
+}
+.sign-form label {
+  display: flex;
+  flex-direction: column;
+  font-size: var(--text-sm);
+  gap: 6px;
+}
+
+.output {
+  background: var(--bg-inset);
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.6;
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding: var(--space-3);
+  white-space: pre-wrap;
+}
+.command {
+  background: var(--bg-inset);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+@media (max-width: 1080px) {
+  .page {
+    padding: var(--space-4);
+  }
+  .page-inner,
+  .columns,
+  .columns > * {
+    gap: var(--space-4);
+  }
+  .columns,
+  .decision {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tabstrip {
+    padding: 0 var(--space-1);
+  }
+}
+@media (max-width: 640px) {
+  .notice {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .terms,
+  .sign-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .entry-body {
+    padding-left: var(--space-5);
+  }
+}

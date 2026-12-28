@@ -13,8 +13,8 @@
  * gauntlet decides whether a strategy built on it is evidence.
  */
 
-import { useCallback, useEffect, useState } from "react";
-import { formatPercent, formatPrice, formatRatio, signClass } from "../format";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import { formatLevel, formatPercent, formatPrice, formatRatio, signClass } from "../format";
 import {
   AutocorrelationBars,
   DrawdownChart,
@@ -193,7 +193,7 @@ function SecurityScreen({ data, closes }: { data: Security; closes: number[] }) 
         <section className="analytics-block">
           <h3>Risk</h3>
           <dl>
-            <dt>volatility</dt><dd>{formatPercent(data.annualVolatility)}</dd>
+            <dt>volatility</dt><dd>{formatLevel(data.annualVolatility)}</dd>
             <dt>max drawdown</dt><dd className="text-loss">{formatPercent(data.maxDrawdown)}</dd>
             <dt>current drawdown</dt><dd className="text-loss">{formatPercent(data.currentDrawdown)}</dd>
             <dt>VaR 5%</dt><dd className="text-loss">{formatPercent(data.var5)}</dd>
@@ -210,7 +210,7 @@ function SecurityScreen({ data, closes }: { data: Security; closes: number[] }) 
             <dt>Sharpe</dt><dd className={signClass(data.sharpe)}>{formatRatio(data.sharpe)}</dd>
             <dt>Sortino</dt><dd className={signClass(data.sortino)}>{formatRatio(data.sortino)}</dd>
             <dt>Calmar</dt><dd className={signClass(data.calmar)}>{formatRatio(data.calmar)}</dd>
-            <dt>hit rate</dt><dd>{formatPercent(data.hitRate)}</dd>
+            <dt>hit rate</dt><dd>{formatLevel(data.hitRate)}</dd>
             <dt>skewness</dt><dd className={signClass(data.skewness)}>{formatRatio(data.skewness)}</dd>
             <dt>kurtosis</dt><dd>{formatRatio(data.kurtosis)}</dd>
             <dt>tail ratio</dt><dd>{formatRatio(data.tailRatio)}</dd>
@@ -228,10 +228,10 @@ function SecurityScreen({ data, closes }: { data: Security; closes: number[] }) 
             <dt>KPSS p</dt><dd>{data.kpssPvalue.toFixed(4)}</dd>
             <dt>Hurst</dt><dd>{data.hurst.toFixed(3)}</dd>
             {Object.entries(ac).map(([lag, value]) => (
-              <>
-                <dt key={`k${lag}`}>autocorr lag {lag}</dt>
-                <dd key={`v${lag}`} className={signClass(value)}>{value.toFixed(3)}</dd>
-              </>
+              <Fragment key={lag}>
+                <dt>autocorr lag {lag}</dt>
+                <dd className={signClass(value)}>{value.toFixed(3).replace("-", "\u2212")}</dd>
+              </Fragment>
             ))}
           </dl>
         </section>
@@ -239,8 +239,8 @@ function SecurityScreen({ data, closes }: { data: Security; closes: number[] }) 
         <section className="analytics-block">
           <h3>Volatility</h3>
           <dl>
-            <dt>realised</dt><dd>{formatPercent(data.realisedVol)}</dd>
-            <dt>EWMA</dt><dd>{formatPercent(data.ewmaVol)}</dd>
+            <dt>realised</dt><dd>{formatLevel(data.realisedVol)}</dd>
+            <dt>EWMA</dt><dd>{formatLevel(data.ewmaVol)}</dd>
             <dt>regime</dt>
             <dd className={data.volRegime === "elevated" ? "text-warn" : ""}>
               {data.volRegime}
@@ -339,12 +339,12 @@ function CrossSectionScreen({ data }: { data: CrossSection }) {
               <td className={`right ${signClass(n.totalReturn)}`}>
                 {formatPercent(n.totalReturn)}
               </td>
-              <td className="right">{formatPercent(n.annualVolatility)}</td>
+              <td className="right">{formatLevel(n.annualVolatility)}</td>
               <td className={`right ${signClass(n.sharpe)}`}>{formatRatio(n.sharpe)}</td>
               <td className="right">{n.beta.toFixed(2)}</td>
               <td className="right">{n.correlationToMarket.toFixed(2)}</td>
-              <td className="right">{formatPercent(n.weightHrp)}</td>
-              <td className="right">{formatPercent(n.weightErc)}</td>
+              <td className="right">{formatLevel(n.weightHrp)}</td>
+              <td className="right">{formatLevel(n.weightErc)}</td>
               <td className="right">{n.cluster}</td>
             </tr>
           ))}
@@ -509,7 +509,7 @@ export function Analytics({
           <option value={0}>all</option>
         </select>
         <button className="analytics-run" type="submit" disabled={loading}>
-          {loading ? "…" : "Run"}
+          {loading ? "Running…" : "Run"}
         </button>
       </form>
 
@@ -552,7 +552,7 @@ export function Analytics({
               correlation matrix and clustering.
             </p>
             <p className="text-secondary">
-              Nothing is pre-selected. Use <strong>Screener</strong> (s) to find
+              Nothing is pre-selected. Use the <strong>Screener</strong> tab to find
               candidates by momentum, reversal, liquidity or volatility.
             </p>
           </div>

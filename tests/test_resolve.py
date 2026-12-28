@@ -12,6 +12,9 @@ audit trail the M6/M7 gate exists to protect.
 
 from __future__ import annotations
 
+import argparse
+from datetime import date, datetime, timedelta
+
 import numpy as np
 import polars as pl
 import pytest
@@ -25,6 +28,7 @@ from apps.cli.resolve import (
     run_study,
     threshold,
 )
+from core.clock import UTC
 from engine.experiments.registry import HypothesisStatus
 from quant.research.factors import Factor
 from tests.test_research import panel
@@ -71,9 +75,9 @@ class TestMapping:
 
     def test_every_catalogue_question_is_accounted_for(self):
         """A question nobody mapped would be silently skipped forever."""
-        from apps.cli.preregister import CATALOGUE
+        from apps.cli.preregister import ALL_QUESTIONS
 
-        for hypothesis in CATALOGUE:
+        for hypothesis in ALL_QUESTIONS:
             _, mapped = factor_for(hypothesis.statement)
             assert mapped, hypothesis.statement
 
@@ -87,12 +91,12 @@ class TestMapping:
         score is picked up by something that can, or it is silently OPEN for
         ever.
         """
-        from apps.cli.resolve import CADENCE_BY, STUDIED_BY
+        from apps.cli.resolve import CADENCE_BY, SIZING_BY, STUDIED_BY
 
         unmappable = [k for k, v in TESTED_BY.items() if v is None]
         assert unmappable, "the marker is load-bearing; something should be using it"
         for prefix in unmappable:
-            routed = any(prefix.startswith(k) for k in (*STUDIED_BY, *CADENCE_BY))
+            routed = any(prefix.startswith(k) for k in (*STUDIED_BY, *CADENCE_BY, *SIZING_BY))
             assert routed, f"{prefix} has no test at all"
 
 
@@ -186,3 +190,103 @@ class TestGapReversionIsAbandonedNotConfirmed:
         flat = panel({f"N{i:02d}": list(100.0 + rng.normal(0, 1, 10)) for i in range(30)})
         verdict = run_study(flat, "gap_reversion", "negative")
         assert verdict.status is HypothesisStatus.REJECTED
+
+
+class TestTheLockedYearStaysLocked:
+    def test_a_signal_is_not_scored_on_it(self):
+        """It was: every signal was judged on the whole lake, so the year kept
+        back for one final look had been looked at by each of them."""
+        from apps.cli.question import TEST
+        from apps.cli.resolve import unlocked
+
+        days = [date(2025, 6, 27), date(2025, 6, 30), date(2025, 7, 1), date(2026, 5, 4)]
+        frame = pl.DataFrame({"event_time": [datetime(d.year, d.month, d.day) for d in days]})
+        assert unlocked(frame)["event_time"].max().date() < TEST[0]
+        assert unlocked(frame).height == 2
+
+    @pytest.mark.parametrize(("hypothesis", "last_seen"), [("some-id", 0), (None, 1)])
+    def test_nor_is_a_registered_gauntlet_run(self, monkeypatch, hypothesis, last_seen):
+        """Nor may the year choose which names the rest is tested on."""
+        from apps.cli import validate
+
+        days = [datetime(2025, 6, 30, 10, tzinfo=UTC), datetime(2026, 5, 4, 10, tzinfo=UTC)]
+        history = pl.DataFrame({"event_time": days, "instrument_id": "X:A", "symbol": "A"})
+        asked: list[object] = []
+
+        class Engine:
+            def __init__(self, **_: object) -> None: ...
+
+            def run(self, frame: pl.DataFrame, universe: object) -> argparse.Namespace:
+                assert universe == ("X:A",)
+                asked.append(frame["event_time"].max())
+                return argparse.Namespace(equity_curve=pl.DataFrame({"equity": [1.0]}))
+
+        def universe(_store: object, _top: int, until: object) -> tuple[str]:
+            asked.append(until)
+            return ("X:A",)
+
+        monkeypatch.setattr(validate, "load_panel", lambda _: history)
+        monkeypatch.setattr(validate, "build_universe", universe)
+        monkeypatch.setattr(validate, "BacktestEngine", Engine)
+        args = validate.parse_args([])
+        args.hypothesis = hypothesis
+        assert validate.load_market(args) is not None
+        assert asked == [date(2025, 6, 30) if hypothesis else None, days[last_seen]]
+
+
+class TestSizing:
+    """Is the scaled book judged on both things it promised?"""
+
+    ARGS = argparse.Namespace(lake=None, venue="NSE")
+
+    @pytest.fixture
+    def study(self, monkeypatch):
+        from apps.cli import resolve_studies
+
+        days = [datetime(2020, 1, 1) + timedelta(days=n) for n in range(300)]
+        monkeypatch.setattr(resolve_studies, "cadence_panel", lambda *_: object())
+
+        def run(plain, scaled):
+            books = iter((np.array(plain), np.array(scaled)))
+            monkeypatch.setattr(resolve_studies, "run_strategy", lambda *_: next(books))
+            return resolve_studies.run_sizing_study(
+                pl.DataFrame({"event_time": days}), "dev", self.ARGS
+            )
+
+        return run
+
+    def test_a_better_sharpe_and_a_smaller_fall_goes_on(self, study):
+        calm = [0.01, 0.002, -0.004, 0.006] * 50
+        rough = [0.01, 0.002, -0.03, 0.025] * 50
+        verdict = study(rough, calm)
+        assert verdict.status is HypothesisStatus.OPEN
+        assert "needs the gauntlet" in verdict.reason
+
+    def test_a_smaller_fall_alone_is_what_holding_cash_does(self, study):
+        """Half the book: half the fall, the same Sharpe, nothing learned."""
+        plain = np.array([0.01, 0.002, -0.03, 0.025] * 50)
+        assert study(plain, plain * 0.5).status is HypothesisStatus.REJECTED
+
+    def test_a_better_sharpe_with_a_deeper_fall_is_rejected(self, study):
+        plain = [0.002, -0.004] * 100
+        scaled = [0.02, -0.01, 0.02, -0.01] * 40 + [-0.05] * 5
+        assert study(plain, scaled).status is HypothesisStatus.REJECTED
+
+    def test_too_short_a_window_settles_nothing(self, monkeypatch):
+        from apps.cli import resolve_studies
+
+        monkeypatch.setattr(resolve_studies, "cadence_panel", lambda *_: object())
+        frame = pl.DataFrame({"event_time": [datetime(2020, 1, 1)]})
+        verdict = resolve_studies.run_sizing_study(frame, "dev", self.ARGS)
+        assert verdict.status is HypothesisStatus.OPEN
+
+
+def test_the_second_round_says_enough_to_be_wrong():
+    """§5.1 at the point of writing: the database checks these too, but only
+    once somebody runs --register."""
+    from apps.cli.preregister import ALL_QUESTIONS
+
+    assert len({q.statement for q in ALL_QUESTIONS}) == len(ALL_QUESTIONS)
+    for question in ALL_QUESTIONS:
+        assert len(question.economic_mechanism.strip()) >= 80
+        assert question.kill_criteria

@@ -116,6 +116,31 @@ export function OrderBook() {
     void refresh();
   };
 
+  //: Settles orders that were sent and never answered. Until that is done the
+  //: server refuses the next one, so this has to be reachable from here.
+  const reconcile = async () => {
+    setNote("");
+    setBusy(true);
+    try {
+      const response = await fetch("/api/trade/reconcile", { method: "POST" });
+      const payload = await response.json().catch(() => null);
+      if (!response.ok) {
+        setNote(`could not reconcile: ${JSON.stringify(payload?.detail ?? response.status)}`);
+        return;
+      }
+      const parts = [`${payload.settled} settled`, `${payload.fills} fills recorded`];
+      if (payload.unresolved > 0) parts.push(`${payload.unresolved} still unresolved`);
+      if (payload.unpriced > 0) parts.push(`${payload.unpriced} filled without a price yet`);
+      parts.push(payload.breaks.length > 0 ? payload.breaks.join("; ") : "shares agree");
+      setNote(parts.join(" · "));
+    } catch (exc) {
+      setNote(String(exc));
+    } finally {
+      setBusy(false);
+    }
+    void refresh();
+  };
+
   const current: Loaded<unknown> = tab === "orders" ? orders : tab === "positions" ? positions : fills;
 
   return (
@@ -129,7 +154,10 @@ export function OrderBook() {
           ))}
         </div>
         <button type="button" className="ghost" onClick={() => void refresh()} disabled={busy}>
-          {busy ? "…" : "Refresh"}
+          {busy ? "Refreshing…" : "Refresh"}
+        </button>
+        <button type="button" className="ghost" onClick={() => void reconcile()} disabled={busy}>
+          Reconcile
         </button>
         <span className="charts-hint">Read from the broker</span>
       </header>

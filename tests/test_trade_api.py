@@ -24,6 +24,26 @@ def client() -> TestClient:
     return TestClient(create_app())
 
 
+#: What the panel says about the one name these tests trade. Fixed, so that the
+#: verdict belongs to the code: read from the lake, it changed with the market,
+#: and on a machine without a lake every preview test failed.
+QUOTE = {
+    "instrument_id": "NSE:INE002A01018",
+    "symbol": "RELIANCE",
+    "last_close": 1287.0,
+    "adv": 1.5e10,
+    "as_of": "2026-09-01",
+}
+
+
+@pytest.fixture(autouse=True)
+def panel(monkeypatch):
+    def quote(symbol: str, venue: str = "NSE") -> dict[str, object] | None:
+        return dict(QUOTE) if symbol.upper() == "RELIANCE" else None
+
+    monkeypatch.setattr("apps.api.trade_submit.latest_quote", quote)
+
+
 def order(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
         "symbol": "RELIANCE",
@@ -166,3 +186,39 @@ class TestCosts:
         backtester by an order of magnitude would make one of them a liar."""
         notional = Decimal(100_000)
         assert Decimal("50") < estimated_costs(notional, "BUY") < Decimal("500")
+
+
+class TestAnAbsentCapabilityIsNotAnOutage:
+    """Groww publishes no trades endpoint.
+
+    Reported as 502 it read as the venue failing, on every poll of the fills
+    tab -- which sends an operator looking for an outage that is not there,
+    and buries the 502 that will one day be real.
+    """
+
+    def test_fills_report_not_implemented_rather_than_bad_gateway(self, client):
+        from trading.execution.broker import BrokerCapabilityError
+
+        assert issubclass(BrokerCapabilityError, Exception)
+        broker = _GrowwFills()
+        with pytest.raises(BrokerCapabilityError, match="no trades endpoint"):
+            broker.fills_since(None)
+
+    def test_it_is_still_not_an_empty_list(self, client):
+        """An empty list asserts that nothing traded, which this adapter
+        cannot establish. Reconciliation would believe it (§9)."""
+        from trading.execution.broker import BrokerCapabilityError, BrokerError
+
+        # Subclass, so every existing handler still catches it.
+        assert issubclass(BrokerCapabilityError, BrokerError)
+        with pytest.raises(BrokerCapabilityError):
+            _GrowwFills().fills_since(None)
+
+
+class _GrowwFills:
+    """The one method under test, without a network or a credential."""
+
+    def fills_since(self, marker: str | None) -> list[object]:
+        from trading.execution.groww import GrowwBroker
+
+        return GrowwBroker.fills_since(self, marker)  # type: ignore[arg-type]

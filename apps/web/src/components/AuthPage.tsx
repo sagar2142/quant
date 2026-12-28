@@ -92,7 +92,7 @@ export function AuthPage({
         <header className="auth-head">
           <Logo size={38} />
           <div>
-            <h1>NEUTRON</h1>
+            <h1>Neutron</h1>
             <p className="muted">Quantitative research and execution</p>
           </div>
         </header>
@@ -189,7 +189,7 @@ export function AuthPage({
               </label>
 
               <button type="submit" className="primary" disabled={busy || !email || !password}>
-                {busy ? "…" : mode === "register" ? "Create account" : "Sign in"}
+                {busy ? "One moment…" : mode === "register" ? "Create account" : "Sign in"}
               </button>
             </form>
 

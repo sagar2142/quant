@@ -22,6 +22,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from apps.api import accounts as accounts_module
+from apps.api import credentials as credentials_module
+from apps.api import sessions as sessions_module
 from apps.api.account_store import AccountRecord
 from apps.api.accounts import build_accounts_router
 from core.clock import utc_now
@@ -94,7 +96,11 @@ class FakeStore:
 def mongo(monkeypatch):
     """Route the account endpoints at the fake store."""
     store = FakeStore()
+    # Both namespaces: the routes resolve `active_store` in `accounts`, while
+    # the session and settings helpers resolve it in `sessions`. Patching one
+    # leaves the other talking to the real database.
     monkeypatch.setattr(accounts_module, "active_store", lambda: store)
+    monkeypatch.setattr(sessions_module, "active_store", lambda: store)
 
     app = FastAPI()
     app.include_router(build_accounts_router())
@@ -211,9 +217,9 @@ class TestPasswords:
         client, store = mongo
         register(client)
         record = next(iter(store.users.values()))
-        assert record.scrypt_n == accounts_module.SCRYPT_N
-        assert record.scrypt_r == accounts_module.SCRYPT_R
-        assert record.scrypt_p == accounts_module.SCRYPT_P
+        assert record.scrypt_n == credentials_module.SCRYPT_N
+        assert record.scrypt_r == credentials_module.SCRYPT_R
+        assert record.scrypt_p == credentials_module.SCRYPT_P
 
     def test_a_short_password_is_refused(self, mongo) -> None:
         client, _ = mongo
@@ -225,12 +231,12 @@ class TestSessions:
         """A leaked sessions collection must not be replayable."""
         client, store = mongo
         register(client)
-        token = client.cookies.get(accounts_module.SESSION_COOKIE)
+        token = client.cookies.get(sessions_module.SESSION_COOKIE)
         assert token
         stored = next(iter(store.sessions))
         assert isinstance(stored, bytes)
         assert token.encode() != stored
-        assert accounts_module._token_hash(token) == stored
+        assert credentials_module.token_hash(token) == stored
 
     def test_an_expired_session_is_refused(self, mongo) -> None:
         """Not honoured until a sweep gets round to it."""
@@ -243,7 +249,7 @@ class TestSessions:
 
     def test_an_unknown_token_is_not_signed_in(self, mongo) -> None:
         client, _ = mongo
-        client.cookies.set(accounts_module.SESSION_COOKIE, "not-a-real-token")
+        client.cookies.set(sessions_module.SESSION_COOKIE, "not-a-real-token")
         assert client.get("/account/status").json()["signed_in"] is False
 
 
@@ -280,5 +286,5 @@ class TestSettings:
         client, store = mongo
         register(client)
         user_id = next(iter(store.users))
-        accounts_module.write_settings(user_id, {"broker": "groww"})
+        sessions_module.write_settings(user_id, {"broker": "groww"})
         assert store.users[user_id].settings == {"broker": "groww"}

@@ -1,4 +1,4 @@
-"""Live-ish quotes for display — MASTER_PLAN §3.3, §12.7.
+"""Prices during the day, for display -- MASTER_PLAN §3.3, §12.7.
 
 **This is not a research feed and must never become one.** Everything in
 `quant/` and `engine/` reads the panel, which carries `receive_time` on every
@@ -13,12 +13,12 @@ because that is the freshest price the panel holds. During a trading day that
 number is hours old, and an operator looking at a position is entitled to know
 what it is worth now rather than what it was worth last night.
 
-**Delay is reported, never hidden.** NSE does not publish a free real-time
-feed. Yahoo's quote endpoint carries a delay that varies by exchange and is
-typically around fifteen minutes for NSE, and the response says when the price
-was struck. That timestamp is passed through untouched: a quote labelled with
-its own age is useful, and one presented as live is a lie that costs money the
-first time somebody sizes an order against it.
+**Its age is measured, never assumed.** Yahoo has been fifteen minutes behind
+NSE and, when this was measured on 28 December 2026, one to six seconds
+behind. It promises neither. Every quote carries the moment the trade was
+struck, from the vendor's own field, and that travels to the screen untouched:
+a quote labelled with its age is useful, and one presented as live is a lie
+that costs money the first time somebody sizes an order against it.
 """
 
 from __future__ import annotations
@@ -27,34 +27,31 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from uuid import uuid4
 
 import httpx
 
 from core.clock import UTC, utc_now
 
-__all__ = ["QUOTE_TIMEOUT", "Quote", "QuoteFetchResult", "fetch_quotes"]
+__all__ = ["BATCH", "QUOTE_TIMEOUT", "Quote", "QuoteFetchResult", "fetch_quotes"]
 
-#: Yahoo's chart endpoint, whose `meta` block carries the last traded price.
-#:
-#: The v7 batch quote endpoint would be one request for a whole book and has
-#: required a crumb and cookie since 2023; anonymous calls get a bare 401. This
-#: one still answers unauthenticated, at the cost of a request per symbol.
-QUOTE_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}.NS"
+#: Yahoo's sparkline endpoint: the last trade of many symbols in one request,
+#: with no key. Its proper quote endpoint has needed a cookie since 2023.
+QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/spark"
+
+#: Symbols per request. Yahoo refuses twenty-one.
+BATCH = 20
 
 #: Seconds before a quote request is abandoned. Short on purpose: this decorates
 #: a console that must stay responsive, and a slow quote is worth less than a
 #: fast admission that there is none.
 QUOTE_TIMEOUT = 4.0
 
-#: Concurrent requests. One symbol per call means a thirty-name book is thirty
-#: round trips, and doing them in series would take longer than the console's
-#: poll interval. Modest on purpose — this is a courtesy endpoint, not one to
-#: hammer.
-CONCURRENCY = 8
+#: Requests in flight at once. This is a courtesy endpoint, not one to hammer.
+CONCURRENCY = 3
 
-#: One session at minute resolution: enough for `meta` to carry a current
-#: price, small enough that the candle payload is not downloaded for nothing.
-CHART_PARAMS = {"range": "1d", "interval": "1m"}
+#: The coarsest series it will send. Only the block beside it is wanted.
+SPARK_PARAMS = {"range": "1d", "interval": "1d"}
 
 
 @dataclass(frozen=True)
@@ -68,6 +65,9 @@ class Quote:
     #: fifteen-minute-old price starts looking current.
     quoted_at: datetime
     currency: str = "INR"
+    #: The vendor's previous close, so a change can be shown without subtracting
+    #: one source's price from another's. None when it did not say.
+    previous_close: Decimal | None = None
 
     @property
     def age_seconds(self) -> float:
@@ -103,8 +103,8 @@ def _to_decimal(value: object) -> Decimal | None:
         return None
 
 
-def _parse(row: dict[str, object]) -> tuple[str, Quote] | None:
-    """One quote row, or None when it lacks a price or a timestamp.
+def _parse(row: dict[str, object]) -> Quote | None:
+    """One quote, or None when it lacks a price or a timestamp.
 
     A row missing either is dropped rather than defaulted. A quote with an
     invented timestamp cannot be aged, and an unaged quote is indistinguishable
@@ -115,14 +115,43 @@ def _parse(row: dict[str, object]) -> tuple[str, Quote] | None:
     struck = row.get("regularMarketTime")
     if not isinstance(raw_symbol, str) or price is None or not isinstance(struck, int | float):
         return None
-
-    symbol = raw_symbol.removesuffix(".NS")
-    return symbol, Quote(
-        symbol=symbol,
+    return Quote(
+        symbol=raw_symbol.removesuffix(".NS"),
         price=price,
         quoted_at=datetime.fromtimestamp(float(struck), tz=UTC),
         currency=str(row.get("currency") or "INR"),
+        previous_close=_to_decimal(row.get("previousClose") or row.get("chartPreviousClose")),
     )
+
+
+def _metas(payload: object) -> list[dict[str, object]]:
+    """The per-symbol blocks of one answer. Raises when it is not that shape."""
+    if not isinstance(payload, dict):
+        raise TypeError(f"expected an object, got {type(payload).__name__}")
+    return [row["response"][0]["meta"] for row in payload["spark"]["result"] or []]
+
+
+def _fetch_batch(session: httpx.Client, symbols: tuple[str, ...]) -> QuoteFetchResult:
+    # The answer may be cached for five minutes at each of several servers, so
+    # asking the same address again returned copies up to forty seconds old, and
+    # not in order. An address nobody has asked for is answered fresh.
+    params = {
+        **SPARK_PARAMS,
+        "symbols": ",".join(f"{symbol}.NS" for symbol in symbols),
+        "_": uuid4().hex,
+    }
+    try:
+        response = session.get(QUOTE_URL, params=params)
+        response.raise_for_status()
+        rows = _metas(response.json())
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        reason = f"{type(exc).__name__}: {exc}"
+        return QuoteFetchResult({}, dict.fromkeys(symbols, reason))
+
+    parsed = [quote for quote in map(_parse, rows) if quote is not None]
+    quotes = {quote.symbol: quote for quote in parsed if quote.symbol in symbols}
+    missing = [symbol for symbol in symbols if symbol not in quotes]
+    return QuoteFetchResult(quotes, dict.fromkeys(missing, "no price in the response"))
 
 
 def fetch_quotes(
@@ -135,11 +164,11 @@ def fetch_quotes(
     Args:
         symbols: Bare NSE tickers. The `.NS` suffix is added and stripped here
             so no caller has to know about Yahoo's naming.
-        client: Injected for tests. A real client is created per call otherwise,
-            because this runs a few times a minute at most.
+        client: Injected for tests, and by a caller that asks every few seconds
+            and wants one connection kept open.
 
     Returns:
-        A `QuoteFetchResult`. Network failure is reported per batch rather than
+        A `QuoteFetchResult`. Network failure is reported per symbol rather than
         raised: a console that 500s because a quote vendor is down is less
         useful than one that shows last night's close and says so.
     """
@@ -147,33 +176,18 @@ def fetch_quotes(
     if not wanted:
         return QuoteFetchResult({}, {})
 
-    quotes: dict[str, Quote] = {}
-    failures: dict[str, str] = {}
-    owned = client is None
+    batches = [wanted[start : start + BATCH] for start in range(0, len(wanted), BATCH)]
     session = client or httpx.Client(
         timeout=timeout, headers={"User-Agent": "Mozilla/5.0 (neutron)"}
     )
-
-    def one(symbol: str) -> tuple[str, Quote | str]:
-        try:
-            response = session.get(QUOTE_URL.format(symbol=symbol), params=CHART_PARAMS)
-            response.raise_for_status()
-            results = response.json()["chart"]["result"]
-            meta = results[0]["meta"]
-        except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
-            return symbol, f"{type(exc).__name__}: {exc}"
-        parsed = _parse(meta) if isinstance(meta, dict) else None
-        return (symbol, parsed[1]) if parsed else (symbol, "no price in the response")
-
+    quotes: dict[str, Quote] = {}
+    failures: dict[str, str] = {}
     try:
         with ThreadPoolExecutor(max_workers=CONCURRENCY) as pool:
-            for symbol, outcome in pool.map(one, wanted):
-                if isinstance(outcome, Quote):
-                    quotes[symbol] = outcome
-                else:
-                    failures[symbol] = outcome
+            for result in pool.map(lambda batch: _fetch_batch(session, batch), batches):
+                quotes.update(result.quotes)
+                failures.update(result.failures)
     finally:
-        if owned:
+        if client is None:
             session.close()
-
     return QuoteFetchResult(quotes=quotes, failures=failures)

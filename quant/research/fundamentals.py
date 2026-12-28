@@ -21,6 +21,13 @@ the close and fills on D+1. It was not in D's closing price — the market shut 
 15:30 and the filing landed at 17:18 — so using it on D+1 is trading on it, not
 peeking at it.
 
+**Per-share figures follow the price's basis.** Prices are back-adjusted, so a
+close from before a 1:1 bonus is halved; the EPS filed that quarter is not. Left
+alone, every company looked twice as cheap up to the day of its bonus -- and
+companies that issue them are mostly ones that have already gone up. That is
+tomorrow's news in a value factor. Each EPS is scaled by the split factor in
+force when it was filed, which is the basis the filing was written on.
+
 **Backward as-of, per instrument.** A name that has not reported in two years
 carries its last filing forward and is reported as stale rather than dropped:
 the staleness is a fact about the company, and the factor's user should see it
@@ -40,7 +47,24 @@ __all__ = [
 ]
 
 #: Columns lifted from the filing onto every session that could see it.
-FUNDAMENTAL_COLUMNS = ("revenue", "net_profit", "eps_basic", "period_end", "receive_time")
+#:
+#: The filing's dissemination stamp is carried as `filing_receive_time`, not
+#: `receive_time`. The panel has a `receive_time` of its own -- the bar's -- and
+#: a join that produced two columns of the same name left the second as
+#: `receive_time_right`, which nothing read. The age computation went on
+#: reading the panel's stamp, so every filing measured as nought days old and
+#: `filing_stale` never once fired: a two-year-old set of numbers scored as
+#: freshly reported. Naming the column for what it is makes the collision
+#: impossible rather than merely unlikely.
+FUNDAMENTAL_COLUMNS = (
+    "revenue",
+    "net_profit",
+    "eps_basic",
+    "eps_prior_year",
+    "filing_close",
+    "period_end",
+    "filing_receive_time",
+)
 
 #: Beyond this, the last filing is too old to describe the company.
 #:
@@ -65,7 +89,9 @@ def attach_fundamentals(
             keep every one regardless of age.
 
     Returns:
-        The panel plus `revenue`, `net_profit`, `eps_basic`, `period_end`,
+        The panel plus `revenue`, `net_profit`, `eps_basic`, `eps_prior_year`
+        (the same quarter a year before, if already public), `filing_close` (the
+        close on the day it was filed), `period_end`,
         `filing_age_days` and `filing_stale`. A name with no filing readable at
         that session gets nulls, which is the honest answer — it is not a zero
         and it is not last quarter's.
@@ -89,14 +115,18 @@ def attach_fundamentals(
     # One row per (instrument, dissemination). Consolidated first so the
     # de-duplication keeps it, and the later filing of a corrected pair wins.
     usable = (
-        filings.filter(pl.col("eps_basic").is_not_null() | pl.col("revenue").is_not_null())
+        _with_prior_year(filings)
+        .filter(pl.col("eps_basic").is_not_null() | pl.col("revenue").is_not_null())
         .sort(["isin", "receive_time", "consolidated"], descending=[False, False, True])
         .unique(subset=["isin", "receive_time"], keep="first", maintain_order=True)
-        .with_columns((pl.lit(prefix + ":") + pl.col("isin")).alias("instrument_id"))
-        .select("instrument_id", "receive_time", *FUNDAMENTAL_COLUMNS[:-1])
+        .with_columns(
+            (pl.lit(prefix + ":") + pl.col("isin")).alias("instrument_id"),
+            pl.col("receive_time").alias("filing_receive_time"),
+        )
     )
     if usable.is_empty():
         return _empty_columns(panel)
+    usable = _on_price_basis(usable, panel).select("instrument_id", *FUNDAMENTAL_COLUMNS)
 
     # The as-of key is a date on both sides. A filing disseminated on session D
     # is knowable for a decision taken on D's close, which is after the
@@ -104,7 +134,7 @@ def attach_fundamentals(
     left = panel.with_columns(pl.col("event_time").dt.date().alias("_asof")).sort(
         ["_asof", "instrument_id"]
     )
-    right = usable.with_columns(pl.col("receive_time").dt.date().alias("_asof")).sort(
+    right = usable.with_columns(pl.col("filing_receive_time").dt.date().alias("_asof")).sort(
         ["_asof", "instrument_id"]
     )
 
@@ -115,11 +145,80 @@ def attach_fundamentals(
         strategy="backward",
     )
 
-    age = (pl.col("_asof") - pl.col("receive_time").dt.date()).dt.total_days()
+    age = (pl.col("_asof") - pl.col("filing_receive_time").dt.date()).dt.total_days()
     return joined.with_columns(
         age.alias("filing_age_days"),
         (age > max_age_days).alias("filing_stale") if max_age_days > 0 else pl.lit(False),
     ).drop("_asof")
+
+
+def _with_prior_year(filings: pl.DataFrame) -> pl.DataFrame:
+    """Each filing with the EPS the company reported a year earlier.
+
+    Only where that figure was already public. The store keeps the latest
+    version of a filing, so a quarter restated since carries the restatement's
+    date, and there is no telling what the market had been shown before it.
+    Matched like with like: a group's earnings less its parent's is not growth.
+    """
+    first = (
+        filings.sort("receive_time")
+        .unique(subset=["isin", "consolidated", "period_end"], keep="first", maintain_order=True)
+        .select(
+            "isin",
+            "consolidated",
+            pl.col("period_end").alias("_year_ago"),
+            pl.col("eps_basic").alias("eps_prior_year"),
+            pl.col("receive_time").alias("_prior_receive_time"),
+        )
+    )
+    known = pl.col("_prior_receive_time") < pl.col("receive_time")
+    return (
+        filings.with_columns(pl.col("period_end").dt.offset_by("-1y").alias("_year_ago"))
+        .join(first, on=["isin", "consolidated", "_year_ago"], how="left")
+        .with_columns(pl.when(known).then(pl.col("eps_prior_year")).alias("eps_prior_year"))
+    )
+
+
+def _on_price_basis(filings: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
+    """EPS scaled the way the panel's prices were, and the close at each filing.
+
+    A panel without `split_factor` holds prices as traded, and needs no scaling.
+    """
+    has_factor = "split_factor" in panel.columns
+    sessions = panel.select(
+        "instrument_id",
+        pl.col("event_time").dt.date().alias("_day"),
+        pl.col("close").alias("_close"),
+        (pl.col("split_factor") if has_factor else pl.lit(1.0)).alias("_basis"),
+    ).sort("_day")
+    # A filing older than the name's first session here is on that session's
+    # basis, as far as this panel can tell.
+    earliest = sessions.group_by("instrument_id", maintain_order=True).agg(
+        pl.col("_basis").first().alias("_earliest")
+    )
+
+    def at(frame: pl.DataFrame, stamp: str, *names: tuple[str, str]) -> pl.DataFrame:
+        return (
+            frame.with_columns(pl.col(stamp).dt.date().alias("_day"))
+            .sort("_day", nulls_last=True)
+            .join_asof(
+                sessions.select("instrument_id", "_day", *[pl.col(a).alias(b) for a, b in names]),
+                on="_day",
+                by="instrument_id",
+                strategy="backward",
+            )
+            .drop("_day")
+        )
+
+    placed = at(filings, "filing_receive_time", ("_basis", "_now"), ("_close", "filing_close"))
+    placed = at(placed, "_prior_receive_time", ("_basis", "_then")).join(
+        earliest, on="instrument_id", how="left"
+    )
+    basis = pl.col("_earliest").fill_null(1.0)
+    return placed.with_columns(
+        pl.col("eps_basic") * pl.col("_now").fill_null(basis),
+        pl.col("eps_prior_year") * pl.col("_then").fill_null(basis),
+    )
 
 
 def _empty_columns(panel: pl.DataFrame) -> pl.DataFrame:
@@ -134,8 +233,12 @@ def _empty_columns(panel: pl.DataFrame) -> pl.DataFrame:
         pl.lit(None, dtype=pl.Float64).alias("revenue"),
         pl.lit(None, dtype=pl.Float64).alias("net_profit"),
         pl.lit(None, dtype=pl.Float64).alias("eps_basic"),
+        pl.lit(None, dtype=pl.Float64).alias("eps_prior_year"),
+        pl.lit(None, dtype=pl.Float64).alias("filing_close"),
         pl.lit(None, dtype=pl.Date).alias("period_end"),
-        pl.lit(None, dtype=pl.Datetime(time_unit="us", time_zone="UTC")).alias("receive_time"),
+        pl.lit(None, dtype=pl.Datetime(time_unit="us", time_zone="UTC")).alias(
+            "filing_receive_time"
+        ),
         pl.lit(None, dtype=pl.Int64).alias("filing_age_days"),
         pl.lit(True).alias("filing_stale"),
     )

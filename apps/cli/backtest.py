@@ -16,7 +16,8 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime
+from dataclasses import replace
+from datetime import date, datetime
 from decimal import Decimal
 
 import polars as pl
@@ -34,6 +35,7 @@ from engine.costs.india import NseEquityCostModel
 from engine.costs.model import ScaledCostModel
 from quant.strategies.base import Strategy
 from quant.strategies.baselines import BuyAndHold, CrossSectionalMomentum, SmaCrossover
+from trading.risk.limits import RiskLimits
 
 #: NSE cash equities trade in 5-paisa ticks.
 NSE_TICK = Decimal("0.05")
@@ -50,6 +52,11 @@ def nse_instrument(instrument_id: str, symbol: str) -> Instrument:
     )
 
 
+#: What a share must clear before its size is compared with the others'. Named
+#: so a screen explaining why one was left out reads the rule and not a copy.
+ENTRY = UniverseSpec(min_sessions=20, lookback_days=60)
+
+
 def load_panel(store: PanelStore) -> pl.DataFrame:
     """Everything in the panel, long format.
 
@@ -60,7 +67,9 @@ def load_panel(store: PanelStore) -> pl.DataFrame:
     return store.view(as_of=as_decision_time(utc_now()))
 
 
-def build_universe(store: PanelStore, top_n: int) -> tuple[InstrumentId, ...]:
+def build_universe(
+    store: PanelStore, top_n: int, until: date | None = None
+) -> tuple[InstrumentId, ...]:
     """Point-in-time universe as of the panel's most recent session.
 
     **Anchored to the last session, not to wall-clock now.** A panel covering
@@ -72,8 +81,12 @@ def build_universe(store: PanelStore, top_n: int) -> tuple[InstrumentId, ...]:
     production run rebalances membership on a schedule via
     `UniverseBuilder.build_schedule`; this CLI is a single-shot inspection tool
     and says so rather than pretending otherwise.
+
+    Args:
+        until: Choose as of the last session on or before this day instead, for
+            a test that may not know anything later.
     """
-    sessions = store.sessions()
+    sessions = [s for s in store.sessions() if until is None or s <= until]
     if not sessions:
         return ()
 
@@ -84,7 +97,7 @@ def build_universe(store: PanelStore, top_n: int) -> tuple[InstrumentId, ...]:
 
     universe = UniverseBuilder(store).build(
         as_decision_time(anchor),
-        UniverseSpec(top_n=top_n, min_sessions=20, lookback_days=60),
+        replace(ENTRY, top_n=top_n),
     )
     return tuple(InstrumentId(m) for m in universe.members)
 
@@ -153,6 +166,12 @@ def build_strategy(args: argparse.Namespace) -> Strategy:
         lookback_bars=args.lookback,
         skip_bars=args.skip,
         top_fraction=Decimal("0.3"),
+        # The same cap the paper book trades under. Drift between backtest and
+        # paper is the most informative number this system produces (§35), and
+        # it only means anything when the two books are sized identically -- a
+        # backtest holding 11.25% positions that paper is forbidden to take
+        # would report a gap that is entirely configuration.
+        max_position=RiskLimits().max_position_pct,
     )
 
 

@@ -33,6 +33,8 @@ import numpy as np
 import polars as pl
 from numpy.lib.stride_tricks import sliding_window_view
 
+from quant.math.stats.overlap import overlapping_t_stat
+
 __all__ = [
     "MIN_NAMES_PER_SESSION",
     "FactorReport",
@@ -285,13 +287,12 @@ def information_coefficient(scored: pl.DataFrame, horizon: int) -> ICSummary:
     mean = float(np.mean(values))
     std = float(np.std(values, ddof=1))
     ratio = mean / std if std > 0 else 0.0
-    t_stat = mean / (std / np.sqrt(values.size)) if std > 0 else 0.0
     return ICSummary(
         horizon=horizon,
         mean=mean,
         std=std,
         information_ratio=ratio,
-        t_stat=float(t_stat),
+        t_stat=overlapping_t_stat(values, horizon),
         hit_rate=float(np.mean(values > 0)),
         sessions=int(values.size),
     )

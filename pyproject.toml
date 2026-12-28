@@ -43,6 +43,10 @@ dependencies = [
     # importing because a *different* package dropped a dependency is a bad way
     # to lose the fundamentals feed.
     "lxml>=5.0",
+    # Accounts and stored broker keys (ops/mongo.py, core/vault.py). Imported when
+    # first used, so nothing failed at start-up while they were undeclared.
+    "pymongo>=4.7",
+    "cryptography>=42.0",
     # zoneinfo has no tz database on Windows; this supplies it
     "tzdata>=2024.1",
 ]
@@ -176,6 +180,9 @@ disallow_untyped_defs = false
 # ─────────────────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests share helpers by importing `tests.*`. `python -m pytest` puts the repo
+# root on the path by itself; the bare `pytest` that GitHub runs does not.
+pythonpath = ["."]
 addopts = "-q --strict-markers --strict-config"
 markers = [
     "slow: takes more than a second",
@@ -183,6 +190,9 @@ markers = [
     "regression: golden-number backtest regression (§14.5)",
 ]
 filterwarnings = ["error::DeprecationWarning"]
+# Some versions of the plugin warn when this is unset, and the line above makes
+# that an error before a single test is collected.
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
 branch = true

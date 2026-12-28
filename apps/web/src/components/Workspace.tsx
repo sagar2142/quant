@@ -56,6 +56,48 @@ interface IntervalInfo {
   intraday: boolean;
   available: boolean;
   detail: string;
+  /** Snake case: these arrive from the API untouched. */
+  max_span_days: number | null;
+  history_days: number | null;
+}
+
+/**
+ * Why this interval cannot serve that range, or "" when it can.
+ *
+ * The two button rows were independent, so every intraday interval offered
+ * ranges the API refuses outright: 5m caps at 15 days a request, and picking
+ * 1M asked for 21. That came back 422 with a precise explanation nobody saw,
+ * because the chart kept the previous picture on screen -- so a valid-looking
+ * button appeared to do nothing.
+ *
+ * Daily and weekly are unbounded here and return "" for every range.
+ */
+function rangeRefusedBy(interval: IntervalInfo | undefined, sessions: number): string {
+  if (!interval || !interval.intraday) return "";
+  // 0 is "the whole panel", which an intraday window cannot span.
+  if (sessions === 0) {
+    return `${interval.label} is intraday; the full history is not available at this interval.`;
+  }
+  if (interval.max_span_days !== null && sessions > interval.max_span_days) {
+    return `${interval.label} candles are fetched ${interval.max_span_days} days at a time.`;
+  }
+  if (interval.history_days !== null && sessions > interval.history_days) {
+    return `${interval.label} history goes back ${interval.history_days} days.`;
+  }
+  return "";
+}
+
+/**
+ * The longest offered range this interval can actually serve.
+ *
+ * Switching to 5m while 1M was selected would otherwise land straight on a
+ * refusal. Narrowing the window is the answer the operator wanted anyway --
+ * they asked for a finer interval, not for an error.
+ */
+function widestRangeFor(interval: IntervalInfo | undefined, current: number): number {
+  if (!rangeRefusedBy(interval, current)) return current;
+  const usable = RANGES.filter((r) => !rangeRefusedBy(interval, r.sessions)).map((r) => r.sessions);
+  return usable.length > 0 ? Math.max(...usable) : current;
 }
 
 const LAYOUTS: { id: Layout; label: string; columns: number }[] = [
@@ -165,7 +207,7 @@ function SymbolPicker({ value, venue, onPick }: SymbolPickerProps) {
       <input
         className="symbol-input"
         value={open ? typing : value}
-        placeholder="symbol"
+        placeholder="Symbol"
         onFocus={() => {
           setOpen(true);
           setTyping("");
@@ -223,7 +265,31 @@ export function Workspace({ onTrade }: WorkspaceProps) {
   useEffect(() => {
     fetch("/api/intervals")
       .then((r) => (r.ok ? r.json() : []))
-      .then((rows) => setIntervals(Array.isArray(rows) ? rows : []))
+      .then((rows) => {
+        const offered: IntervalInfo[] = Array.isArray(rows) ? rows : [];
+        setIntervals(offered);
+        if (offered.length === 0) return;
+        // A saved layout can name an interval the server has stopped
+        // offering. 4H and 10m were dropped when the candle source changed,
+        // and a panel holding one asked for it on every poll and was told
+        // "unknown interval '4h'" forever -- with no button highlighted to
+        // click off, because the toolbar only draws what the server offers.
+        // Stored state is a suggestion, not an instruction: what the server
+        // no longer serves falls back to the daily bars it always will.
+        const keys = new Set(offered.map((entry) => entry.key));
+        setState((previous) =>
+          previous.panels.some((panel) => panel.interval && !keys.has(panel.interval))
+            ? {
+                ...previous,
+                panels: previous.panels.map((panel) =>
+                  panel.interval && !keys.has(panel.interval)
+                    ? { ...panel, interval: "1d" }
+                    : panel,
+                ),
+              }
+            : previous,
+        );
+      })
       .catch(() => setIntervals([]));
   }, []);
 
@@ -276,8 +342,6 @@ export function Workspace({ onTrade }: WorkspaceProps) {
   const visible = state.panels.slice(0, visibleCount(state.layout));
   const shown = full ? visible.filter((panel) => panel.id === full) : visible;
   const columns = full ? 1 : (LAYOUTS.find((l) => l.id === state.layout)?.columns ?? 2);
-  const rows = Math.ceil(shown.length / columns);
-  const paneHeight = Math.max(220, Math.floor((window.innerHeight - 170) / rows));
 
   return (
     <section className="charts" aria-label="Charts">
@@ -346,31 +410,68 @@ export function Workspace({ onTrade }: WorkspaceProps) {
               />
               {intervals.length > 0 && (
                 <div className="segmented small">
-                  {intervals.map((entry) => (
-                    <button
-                      key={entry.key}
-                      type="button"
-                      className={(panel.interval ?? "1d") === entry.key ? "on" : ""}
-                      disabled={!entry.available}
-                      onClick={() => update(panel.id, { interval: entry.key })}
-                      title={entry.detail}
-                    >
-                      {entry.label}
-                    </button>
-                  ))}
+                  {intervals.map((entry) =>
+                    entry.available ? (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        className={(panel.interval ?? "1d") === entry.key ? "on" : ""}
+                        onClick={() =>
+                          update(panel.id, {
+                            interval: entry.key,
+                            sessions: widestRangeFor(entry, panel.sessions),
+                          })
+                        }
+                        title={entry.detail}
+                      >
+                        {entry.label}
+                      </button>
+                    ) : (
+                      // Wrapped, because a `disabled` button receives no mouse
+                      // events in most browsers -- so the reason it is greyed
+                      // out sat in a tooltip nobody could reach. Clicking one
+                      // did nothing and said nothing, which is the worst
+                      // combination a control can offer.
+                      <span key={entry.key} className="segmented-off" title={entry.detail}>
+                        <button type="button" disabled tabIndex={-1}>
+                          {entry.label}
+                        </button>
+                      </span>
+                    ),
+                  )}
                 </div>
               )}
+              {/* And said once in the open, because a tooltip is only found by
+                  someone who already suspects there is something to find. */}
+              {intervals.some((entry) => !entry.available) && (
+                <span className="charts-hint">
+                  {intervals.find((entry) => !entry.available)?.detail}
+                </span>
+              )}
               <div className="segmented small">
-                {RANGES.map((r) => (
-                  <button
-                    key={r.label}
-                    type="button"
-                    className={panel.sessions === r.sessions ? "on" : ""}
-                    onClick={() => update(panel.id, { sessions: r.sessions })}
-                  >
-                    {r.label}
-                  </button>
-                ))}
+                {RANGES.map((r) => {
+                  const chosen = intervals.find((entry) => entry.key === panel.interval);
+                  const refused = rangeRefusedBy(chosen, r.sessions);
+                  return refused ? (
+                    // Same shape as the interval row above, and for the same
+                    // reason: a `disabled` button takes no mouse events, so a
+                    // tooltip on it is unreachable. The wrapper carries it.
+                    <span key={r.label} className="segmented-off" title={refused}>
+                      <button type="button" disabled tabIndex={-1}>
+                        {r.label}
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      key={r.label}
+                      type="button"
+                      className={panel.sessions === r.sessions ? "on" : ""}
+                      onClick={() => update(panel.id, { sessions: r.sessions })}
+                    >
+                      {r.label}
+                    </button>
+                  );
+                })}
               </div>
               <button
                 type="button"
@@ -378,7 +479,7 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 onClick={() => update(panel.id, { live: !panel.live })}
                 title="Poll a delayed vendor quote for this name"
               >
-                live
+                Live
               </button>
               <button
                 type="button"
@@ -386,11 +487,11 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 onClick={() => update(panel.id, { logScale: !panel.logScale })}
                 title="Logarithmic price axis"
               >
-                log
+                Log scale
               </button>
               {onTrade && (
                 <button type="button" className="ghost" onClick={() => onTrade(panel.symbol)}>
-                  trade
+                  Write an order
                 </button>
               )}
               <button
@@ -458,9 +559,18 @@ export function Workspace({ onTrade }: WorkspaceProps) {
                 symbol={panel.symbol}
                 venue={panel.venue}
                 sessions={panel.sessions}
+                // The pane in the grid took every other part of the panel's
+                // state and not this one, so it fell back to the component's
+                // default of "1d" and every interval button changed a value
+                // nothing read. Picking 1H redrew the same daily candles, and
+                // at a 1D range that is a single bar -- which reads as a chart
+                // that has stopped working rather than one that was never
+                // asked. The popped-out copy below always passed it, so the
+                // same panel behaved differently in its own window.
+                interval={panel.interval ?? "1d"}
                 logScale={panel.logScale}
                 live={panel.live ?? false}
-                height={full === panel.id ? Math.max(320, window.innerHeight - 150) : paneHeight}
+                height="fill"
               />
             )}
             </article>

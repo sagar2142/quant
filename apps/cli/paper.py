@@ -27,32 +27,21 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-import polars as pl
-
-from apps.cli.backtest import build_universe, load_panel, nse_instrument
-from apps.cli.paper_market import (
-    announced_results,
-    latest_marks,
-    latest_view,
-    trailing_adv,
-)
+from apps.cli.backtest import build_universe, load_panel
+from apps.cli.paper_book import book_name, build_strategy
+from apps.cli.paper_cycle import Market, run_cycle_for
+from apps.cli.paper_market import restricted_bars
 from core.clock import utc_now
 from core.config import settings
-from core.instruments import Instrument, InstrumentId
 from core.secrets import assert_not_live
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
 from engine.accounting import Portfolio
-from engine.costs.india import NseEquityCostModel
 from ops.alerts import AlertRouter
 from ops.routing import build_router, describe_channels
-from quant.analytics.clusters import assign_clusters
 from quant.strategies.base import Strategy
-from quant.strategies.baselines import CrossSectionalMomentum
-from trading.execution.broker import BrokerPosition, PaperBroker
-from trading.paper.session import CycleInputs, CycleReport, PaperSession
+from trading.paper.session import CycleReport
 from trading.paper.state import PaperState, PaperStateStore, StateCorruptError
-from trading.risk.engine import RiskEngine
 
 HALTED_EXIT = 2
 
@@ -74,6 +63,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "because the limit will not move for the strategy (§8)."
         ),
     )
+    parser.add_argument(
+        "--rebalance-every",
+        type=int,
+        default=1,
+        metavar="SESSIONS",
+        help="Sessions between decisions. Give a second book its own --state-dir.",
+    )
     parser.add_argument("--lake", default=None)
     parser.add_argument("--state-dir", type=Path, default=Path("paper"))
     parser.add_argument(
@@ -91,38 +87,6 @@ def load_or_create_state(store: PaperStateStore, strategy_id: str, cash: Decimal
         strategy_id=strategy_id,
         portfolio=Portfolio(cash=cash),
         peak_equity=cash,
-    )
-
-
-def rebuild_broker(state: PaperState, instruments: dict[InstrumentId, Instrument]) -> PaperBroker:
-    """A broker whose positions mirror the persisted book.
-
-    `PaperBroker` is in-memory and this process is one cycle long, so the
-    venue's positions are re-seeded from state. Injected via the sanctioned
-    test hook: this is the one legitimate caller outside tests, and it exists
-    precisely so reconciliation starts from agreement and any divergence within
-    the cycle is the cycle's own doing.
-    """
-    broker = PaperBroker(instruments=instruments)
-    for instrument_id, position in state.portfolio.positions.items():
-        if position.is_flat:
-            continue
-        broker.inject_position(
-            BrokerPosition(
-                instrument_id=instrument_id,
-                quantity=position.quantity,
-                average_price=position.average_price,
-            )
-        )
-    return broker
-
-
-def build_strategy(args: argparse.Namespace) -> Strategy:
-    return CrossSectionalMomentum(
-        lookback_bars=args.lookback,
-        skip_bars=args.skip,
-        top_fraction=Decimal("0.3"),
-        gross=args.gross,
     )
 
 
@@ -144,7 +108,7 @@ def resume_state(store: PaperStateStore, args: argparse.Namespace) -> PaperState
     recorded even if this cycle then fails for other reasons.
     """
     try:
-        state = load_or_create_state(store, "paper-momentum", args.cash)
+        state = load_or_create_state(store, book_name(args), args.cash)
     except StateCorruptError as exc:
         print(exc)
         return None
@@ -162,71 +126,6 @@ def resume_state(store: PaperStateStore, args: argparse.Namespace) -> PaperState
         state.clear_halt()
         store.save(state)
     return state
-
-
-def run_cycle_for(
-    state: PaperState,
-    history: pl.DataFrame,
-    universe: tuple[InstrumentId, ...],
-    args: argparse.Namespace,
-) -> CycleReport:
-    """Assemble the market and run one cycle. Pure assembly, no persistence."""
-    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
-
-    # The universe *and* whatever is already held. A name that ranked into the
-    # top 30 last cycle and out of it this one is still on the book, and a book
-    # that cannot be valued cannot be traded: `Portfolio.equity` refuses to
-    # guess at a missing mark, so building this from the universe alone crashes
-    # the cycle the first time a holding drops out of the ranking.
-    #
-    # Found by running the simulation forward, which is what it is for — the
-    # backtester never sees it, because there the universe and the book are
-    # rebuilt from the same frame on every bar.
-    held = tuple(
-        instrument_id
-        for instrument_id, position in state.portfolio.positions.items()
-        if not position.is_flat
-    )
-    covered = dict.fromkeys((*universe, *held))
-    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in covered}
-
-    strategy = build_strategy(args)
-    weights = strategy(latest_view(history, universe))
-    print(f"strategy      : {strategy.name} {strategy.spec.parameters}")
-
-    marks = latest_marks(history)
-    session_stamp = history["event_time"].max()
-    assert isinstance(session_stamp, datetime)
-
-    cycle = PaperSession(
-        instruments=instruments,
-        cost_model=NseEquityCostModel(),
-        risk=RiskEngine(),
-        broker=rebuild_broker(state, instruments),
-        strategy_id=state.strategy_id,
-    )
-    return cycle.run_cycle(
-        state.portfolio,
-        state.peak_equity,
-        CycleInputs(
-            session=session_stamp.date(),
-            weights=weights.weights,
-            marks={k: v for k, v in marks.items() if k in instruments},
-            adv=trailing_adv(history),
-            # The announced calendar, so the risk engine can refuse to add risk
-            # into a scheduled event. Absent leaves every order unmeasured
-            # rather than clear -- the same distinction the alert rules draw.
-            days_to_results=announced_results(args, history),
-            # Correlation groups over the traded universe. `max_cluster_pct`
-            # has been configured and enforced since the risk engine was
-            # written, and was skipped on every order ever placed because
-            # nothing supplied a cluster to check.
-            clusters=assign_clusters(history, tuple(instruments)),
-        ),
-        # Broker is rebuilt fresh each run, so its fill log starts empty and
-        # the persisted marker must not be applied to it.
-        fill_marker=None,
-    )
 
 
 def persist_outcome(
@@ -273,6 +172,10 @@ def persist_outcome(
         state.portfolio.fees_paid,
         strategy=strategy.name if strategy else "",
         parameters=dict(strategy.spec.parameters) if strategy else {},
+        # None when the check did not run at all. A cycle that could not
+        # reconcile has not reconciled cleanly, and the streak must not treat
+        # the two the same way.
+        reconciled=report.reconciliation.is_clean if report.reconciliation else None,
     )
     # After the state, for the same reason the state comes before the alert: a
     # failure here loses a blotter row, which is recoverable, while a failure
@@ -323,6 +226,9 @@ def announce(alerts: AlertRouter, state: PaperState, report: CycleReport) -> Non
             Decimal(len(report.blocked)),
             Decimal(0),
         )
+
+    if report.unpriced:
+        alerts.unpriced([str(name) for name in report.unpriced])
 
     alerts.daily_summary(
         pnl=report.closing_equity - report.opening_equity,
@@ -377,14 +283,17 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    universe = build_universe(panel, args.top)
-    if not universe:
+    members = build_universe(panel, args.top)
+    if not members:
         print("universe is empty — ingest more sessions")
         return 1
 
-    report = run_cycle_for(state, history, universe, args)
+    market = Market(history, members, restricted_bars(panel.root))
+    strategy = build_strategy(args)
+    print(f"strategy      : {strategy.name} {strategy.spec.parameters}")
+    report = run_cycle_for(state, market, args)
     print(report.format())
-    return persist_outcome(store, state, report, alerts, build_strategy(args))
+    return persist_outcome(store, state, report, alerts, strategy)
 
 
 if __name__ == "__main__":

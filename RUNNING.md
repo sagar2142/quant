@@ -18,7 +18,16 @@ Use `127.0.0.1`, never `localhost`: on Windows `localhost` resolves to `::1`
 first while Docker publishes IPv4 only, so a wrong host makes connections *hang*
 rather than fail, which is much harder to diagnose.
 
-The schema in `db/migrations/` applies automatically on first container start.
+The schema in `db/migrations/` applies automatically on first container start,
+and only then. After pulling a change that adds a migration, bring an existing
+database up to date:
+
+```powershell
+python -m apps.cli.migrate            # say what is missing
+python -m apps.cli.migrate --apply    # and apply it
+```
+
+Live orders are refused until this is done.
 
 Postgres is optional for research. Without it, experiment recording is skipped
 and says so; backtests, the gauntlet and the console all work.
@@ -73,10 +82,17 @@ of day.
 powershell -ExecutionPolicy Bypass -File ops\deploy\install_daily_task.ps1
 ```
 
-Registers a Windows scheduled task for weekdays at 19:15 IST -- NSE closes at
-15:30 and the bhavcopy publishes about two and a half hours later, so that
-leaves forty-five minutes of slack. Every run appends to `logs\daily.log` with
-its exit code, so "did it run last night?" has an answer; a task that fails
+Registers three Windows scheduled tasks. `neutron-daily` runs on weekdays at
+19:15 IST -- NSE closes at 15:30 and the bhavcopy publishes about two and a half
+hours later, so that leaves forty-five minutes of slack. `neutron-catchup` runs
+the same job again at 20:30, 22:00 and 08:30, and does nothing if it already
+finished. `neutron-heartbeat` checks at 09:30 and 22:45, and shows a desktop
+notice if prices or the paper account are behind. Add `-Wake` to let the first
+two bring the machine out of sleep; Windows must also allow wake timers, and the
+installer says if it does not. **Leave a laptop plugged in overnight:** on
+battery Windows may put it back to sleep part way through a run, and the log
+says so when it starts that way. Every run appends to `logs\daily.log` with its
+exit code, so "did it run last night?" has an answer; a task that fails
 silently is the failure this project already hit once with GitHub Actions.
 
 ```powershell
@@ -101,11 +117,18 @@ Individual feeds, when you want one specifically:
 
 ```powershell
 python -m apps.cli.ingest_nse --start 2019-01-01     # equity panel (2.5h cold)
+python -m apps.cli.ingest_nse --start 2019-01-01 --venue NSE_BE   # shares NSE has restricted
 python -m apps.cli.ingest_results --start 2019       # quarterly results + XBRL
 python -m apps.cli.ingest_events                     # announced calendar
 python -m apps.cli.ingest_sectors                    # industry classification
 python -m apps.cli.quality                           # data-quality suite
 ```
+
+The daily run keeps both price panels current. The second one holds shares NSE
+has moved to its trade-for-trade group, BE or BZ. They are never bought, and
+without their prices a holding that is moved there would keep its last ordinary
+price and be sold at it weeks later. Backfill it once if your lake is older than
+this note.
 
 ---
 

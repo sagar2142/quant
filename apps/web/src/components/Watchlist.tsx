@@ -5,14 +5,16 @@
  * the last close, the session move. Clicking one drives the chart beside it,
  * which is the whole reason it earns the space.
  *
- * **Close-to-close, not a live quote.** `/watchlist` reads the panel, so the
- * change shown is the same move the candles next to it are drawing. `/quotes`
- * exists for live delayed prices and is the right thing mid-session, but
- * putting a live price in a row whose change came from closes invites the
- * reader to subtract two numbers that do not belong together.
+ * **A row is all live or all close.** While the exchange is open it shows the
+ * last trade and the change the same source worked out from its own previous
+ * close. Otherwise it shows the panel's close and the panel's change, which is
+ * the move the candles beside it are drawing. Never one of each: that invites
+ * the reader to subtract two numbers that do not belong together.
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { formatPercent, formatPrice, signClass } from "../format";
+import { useLivePrices } from "../livePrices";
 import { Icon } from "./Icon";
 
 const STORAGE_KEY = "neutron.watchlist.v1";
@@ -126,23 +128,37 @@ export function Watchlist({ active, venue, onPick }: WatchlistProps) {
   //: in the saved list invisibly and un-removable. Shown as a miss instead.
   const missing = symbols.filter((s) => !rows.some((row) => row.symbol === s));
 
+  // NSE only: the source's prices are NSE's, and the same share on BSE is a
+  // different price.
+  const live = useLivePrices(venue === "NSE" ? rows.map((row) => row.symbol) : []);
+  const shown = rows.map((row) => {
+    const now = live.moving ? live.prices[row.symbol] : undefined;
+    if (!now) return row;
+    return {
+      ...row,
+      last: now.price,
+      change_pct: now.change_pct === null ? null : now.change_pct * 100,
+    };
+  });
+
   return (
     <aside className="watchlist" aria-label="Watchlist">
-      <header className="panel-header">Watchlist · {venue}</header>
+      <header className="panel-header">
+        Watchlist · {venue}
+        {live.moving && (
+          <span className="muted" title={live.label}>
+            {live.brief}
+          </span>
+        )}
+      </header>
       <ul className="watch-rows">
-        {rows.map((row) => (
+        {shown.map((row) => (
           <li key={row.symbol} className={row.symbol === active ? "on" : ""}>
             <button type="button" onClick={() => onPick(row.symbol)}>
               <span className="watch-symbol">{row.symbol}</span>
-              <span className="watch-last">{row.last.toFixed(2)}</span>
-              <span
-                className={
-                  row.change_pct == null ? "watch-change" : row.change_pct >= 0 ? "watch-change up" : "watch-change down"
-                }
-              >
-                {row.change_pct == null
-                  ? "—"
-                  : `${row.change_pct >= 0 ? "+" : ""}${row.change_pct.toFixed(2)}%`}
+              <span className="watch-last">{formatPrice(row.last)}</span>
+              <span className={`watch-change ${signClass(row.change_pct)}`}>
+                {formatPercent(row.change_pct === null ? null : row.change_pct / 100)}
               </span>
             </button>
             <button

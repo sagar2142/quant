@@ -101,6 +101,11 @@ class RiskEngine:
     def is_killed(self) -> bool:
         return self._killed
 
+    @property
+    def kill_reason(self) -> str:
+        """Why trading was stopped. Empty when it was not."""
+        return self._kill_reason
+
     def engage_kill(self, reason: str, engaged_by: str) -> None:
         """Halt all new orders.
 

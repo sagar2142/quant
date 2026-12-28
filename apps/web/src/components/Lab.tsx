@@ -15,7 +15,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatCount, formatPercent } from "../format";
+import { formatCount, formatLevel, formatPercent } from "../format";
 
 type JobState = "queued" | "running" | "done" | "failed" | "cancelled";
 
@@ -125,7 +125,7 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
   const [top, setTop] = useState(30);
   const [lookback, setLookback] = useState(60);
   const [costMultiple, setCostMultiple] = useState(1);
-  const [actions, setActions] = useState(false);
+  const [actions, setActions] = useState(true);
   const [venue, setVenue] = useState("NSE");
   const [hypothesis, setHypothesis] = useState("");
 
@@ -328,13 +328,13 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
               <option value={3}>3x costs</option>
               <option value={5}>5x costs</option>
             </select>
-            <label className="analytics-check" title="Fetches splits and dividends per name">
+            <label className="analytics-check" title="Fetches splits and dividends for each stock, so the run starts later">
               <input
                 type="checkbox"
                 checked={actions}
                 onChange={(event) => setActions(event.target.checked)}
               />
-              corp. actions
+              Adjust for splits
             </label>
           </>
         ) : (
@@ -361,7 +361,7 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
             drawdown below means. */}
         {mode === "backtest" && !actions ? (
           <div className="analytics-note">
-            Corporate actions are off: a split in any holding will read as a price crash.
+            Splits are not adjusted for, so one in any holding will read as a price crash.
           </div>
         ) : null}
 
@@ -405,6 +405,9 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
           </div>
 
           <div className="lab-detail">
+            {!detail ? (
+              <div className="empty">Set up a run above, or pick one from the list.</div>
+            ) : null}
             {detail && detail.state === "failed" ? (
               <div className="verdict-banner verdict-bad">
                 <span className="verdict-word">FAILED</span>
@@ -449,7 +452,7 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
                   <div className="stat">
                     <div className="stat-label">fees</div>
                     <div className="stat-value">
-                      {formatPercent(backtest.feesPaid / backtest.startEquity)}
+                      {formatLevel(backtest.feesPaid / backtest.startEquity)}
                     </div>
                   </div>
                   <div className="stat">

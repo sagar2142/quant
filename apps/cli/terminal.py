@@ -108,7 +108,10 @@ def load_actions(history: pl.DataFrame, symbols: list[str]) -> dict[str, list[Co
     two is what produced the bug.
     """
     loader = YahooActionsLoader()
-    lookup = dict(history.select("symbol", "instrument_id").unique().iter_rows())
+    # The names asked for, not all of them: the panel is millions of rows, and
+    # reducing it to one pair per listing took longer than everything else here.
+    wanted = history.filter(pl.col("symbol").is_in(symbols))
+    lookup = dict(wanted.select("symbol", "instrument_id").unique().iter_rows())
     out: dict[str, list[CorporateAction]] = {}
     failed: list[str] = []
     for symbol in symbols:

@@ -143,17 +143,25 @@ def inferred_split_factors(panel: pl.DataFrame, already_sorted: bool = False) ->
     ).drop("_f")
 
 
-def adjust_for_inferred_splits(panel: pl.DataFrame, already_sorted: bool = False) -> pl.DataFrame:
+def adjust_for_inferred_splits(
+    panel: pl.DataFrame, already_sorted: bool = False, keep_factor: bool = False
+) -> pl.DataFrame:
     """Panel with prices made continuous across inferred splits.
 
     Volume moves the other way — more shares outstanding, more traded — so it
     is divided by the same factor, keeping traded *value* invariant. A
     liquidity filter computed on unadjusted volume across a split would
     otherwise see a name's turnover jump for no reason.
+
+    Args:
+        already_sorted: As for `inferred_split_factors`.
+        keep_factor: Leave `split_factor` on the result. Anything per-share that
+            is joined on afterwards needs it to be put on the same basis.
     """
     framed = inferred_split_factors(panel, already_sorted=already_sorted)
     price_columns = [c for c in ("open", "high", "low", "close") if c in framed.columns]
     updates = [(pl.col(c) * pl.col("split_factor")).alias(c) for c in price_columns]
     if "volume" in framed.columns:
         updates.append((pl.col("volume") / pl.col("split_factor")).alias("volume"))
-    return framed.with_columns(updates).drop("split_factor")
+    adjusted = framed.with_columns(updates)
+    return adjusted if keep_factor else adjusted.drop("split_factor")

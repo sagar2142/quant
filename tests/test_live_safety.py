@@ -27,7 +27,7 @@ from core.secrets import (
     load_broker_credentials,
     load_market_data_credentials,
 )
-from trading.execution.broker import BrokerError
+from trading.execution.broker import BrokerError, BrokerOutcomeUnknownError
 from trading.execution.orders import Order, TradingMode
 
 A = InstrumentId("NSE:RELIANCE")
@@ -152,36 +152,89 @@ class TestCredentialLoading:
             load_market_data_credentials("nasdaq")
 
 
-class TestBrokerCredentialsRefuseOutsideLive:
-    """Guard 1, at the credential layer."""
+class TestLoadingACredentialIsNotUsingOne:
+    """Guard 1 moved off the credential layer, onto the order path.
 
-    def test_dev_environment_cannot_load_broker_credentials(self, dev_env):
-        """The shipped default refuses. Neither key turned."""
+    Loading refused outside a live environment, and the cost was every read:
+    an operator in paper mode -- the state this system is supposed to sit in --
+    could not see their own balance, positions or intraday candles, because the
+    credential could not be loaded to ask with. None of those place an order.
+
+    What must stay true is that nothing reaches a venue. That is asserted on
+    `submit` and `cancel` below, on every call rather than once at load.
+    """
+
+    @staticmethod
+    def _keys(monkeypatch) -> None:
+        """Kite's three environment values, present and non-empty.
+
+        Needed explicitly now. These tests used to pass without them because
+        `PermissionError` was raised before the lookup ran, so a missing key
+        was never reached -- the assertion proved the guard and said nothing
+        about the credential. With the guard moved, the lookup is what runs,
+        and `MissingCredentialError` is its own separate refusal.
+        """
+        monkeypatch.setenv("KITE_API_KEY", "a-key")
+        monkeypatch.setenv("KITE_API_SECRET", "a-secret")
+        monkeypatch.setenv("KITE_ACCESS_TOKEN", "a-token")
+
+    def test_dev_environment_can_load_broker_credentials(self, dev_env, monkeypatch):
+        """Holding a key is not turning it."""
         assert not dev_env.live_enabled
-        with pytest.raises(PermissionError, match="live trading blocked"):
+        self._keys(monkeypatch)
+        assert load_broker_credentials("kite").broker == "kite"
+
+    def test_a_missing_key_is_still_refused(self, dev_env, monkeypatch):
+        """Opening the plane did not open the credential check."""
+        assert not dev_env.live_enabled
+        monkeypatch.delenv("KITE_API_KEY", raising=False)
+        with pytest.raises(MissingCredentialError, match="KITE_API_KEY"):
             load_broker_credentials("kite")
 
-    def test_live_env_without_explicit_enable_is_refused(self, monkeypatch):
-        """One key turned is not enough — §21 requires both."""
+    def test_loading_does_not_arm_anything(self, monkeypatch):
+        """The permission itself is unchanged: one key turned is still not two."""
         _pin_settings(monkeypatch, Settings(env=Environment.LIVE, live_enabled=False))
+        self._keys(monkeypatch)
+        load_broker_credentials("kite")
         with pytest.raises(PermissionError, match="live_enabled"):
-            load_broker_credentials("kite")
+            Settings(env=Environment.LIVE, live_enabled=False).require_live_permission()
 
-    def test_enabled_flag_alone_is_not_enough(self, monkeypatch):
+    def test_enabled_flag_alone_is_still_not_enough(self, monkeypatch):
         """And the other key alone is not either."""
         _pin_settings(monkeypatch, Settings(env=Environment.DEV, live_enabled=True))
         with pytest.raises(PermissionError):
-            load_broker_credentials("kite")
+            Settings(env=Environment.DEV, live_enabled=True).require_live_permission()
 
 
 class TestKiteBrokerGuards:
-    def test_construction_refused_outside_live(self, dev_env):
-        """Guard 1: a misconfigured process dies at startup, not mid-session."""
+    def test_construction_needs_only_credentials(self, dev_env):
+        """Building the adapter reads; it does not trade.
+
+        The guard moved to `submit` and `cancel`, where it is re-checked on
+        every call -- a stronger claim than one made once at construction,
+        because a long-running process can be reconfigured underneath itself.
+        """
         from trading.execution.kite import KiteBroker
 
         assert not dev_env.live_enabled
+        assert KiteBroker(CREDENTIALS, INSTRUMENTS)
+
+    def test_an_order_is_still_refused_outside_live(self, dev_env):
+        """The property that actually matters: nothing reaches the venue."""
+        from trading.execution.kite import KiteBroker
+
+        assert not dev_env.live_enabled
+        broker = KiteBroker(CREDENTIALS, INSTRUMENTS)
         with pytest.raises(PermissionError, match="live trading blocked"):
-            KiteBroker(CREDENTIALS, INSTRUMENTS)
+            broker.submit(live_order(), Decimal(1000))
+
+    def test_a_cancel_is_still_refused_outside_live(self, dev_env):
+        from trading.execution.kite import KiteBroker
+
+        assert not dev_env.live_enabled
+        broker = KiteBroker(CREDENTIALS, INSTRUMENTS)
+        with pytest.raises(PermissionError, match="live trading blocked"):
+            broker.cancel("230101000000001")
 
     def test_empty_access_token_refused(self, live_env):
         from trading.execution.kite import KiteBroker
@@ -654,3 +707,66 @@ class TestPaperRefusesOnALiveMachine:
 
         _pin_settings(monkeypatch, Settings(env=Environment.DEV, live_enabled=True))
         assert_not_live("the paper trading cycle")
+
+
+class TestKiteRefusedAndUnansweredAreDifferent:
+    """A refused order may be sent again; an unanswered one may not (§19)."""
+
+    @pytest.mark.parametrize("payload", [{"data": {}}, {}])
+    def test_an_acceptance_without_an_id_is_unknown(self, live_env, payload):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(responder(200, payload)).submit(live_order(), Decimal(2900))
+
+    @pytest.mark.parametrize("status", [408, 500, 503])
+    def test_a_server_that_gave_up_is_unknown(self, live_env, status):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(responder(status)).submit(live_order(), Decimal(2900))
+
+    def test_an_unreadable_acceptance_is_unknown(self, live_env):
+        with pytest.raises(BrokerOutcomeUnknownError):
+            mock_broker(lambda _r: httpx.Response(200, text="<html>")).submit(
+                live_order(), Decimal(2900)
+            )
+
+    def test_a_client_error_is_a_refusal(self, live_env):
+        with pytest.raises(BrokerError) as caught:
+            mock_broker(responder(400, {"message": "margin"})).submit(live_order(), Decimal(2900))
+        assert not isinstance(caught.value, BrokerOutcomeUnknownError)
+
+
+class TestKiteHoldings:
+    def test_settled_and_arriving_shares_are_both_held(self, live_env):
+        rows = [
+            {"tradingsymbol": "RELIANCE", "quantity": 10, "t1_quantity": 5, "average_price": 2900},
+            {"tradingsymbol": "NOTMAPPED", "quantity": 3, "average_price": 10},
+            {"tradingsymbol": "RELIANCE", "quantity": 0, "average_price": 1},
+        ]
+        held = mock_broker(responder(200, {"data": rows})).holdings()
+        assert [h.quantity for h in held] == [Decimal(15), Decimal(3)]
+
+    def test_an_unreadable_account_is_an_error(self, live_env):
+        with pytest.raises(BrokerError):
+            mock_broker(responder(503)).holdings()
+        with pytest.raises(BrokerError):
+            mock_broker(exploder).holdings()
+
+
+class TestKiteOrderBookAndFunds:
+    def test_the_book_carries_price_and_fill_separately(self, live_env):
+        base = {"tradingsymbol": "RELIANCE", "transaction_type": "BUY", "quantity": 5}
+        rows = [
+            {**base, "order_id": "A", "price": 2900, "average_price": 2895.5, "status": "COMPLETE"},
+            {**base, "order_id": "B", "price": 0, "average_price": 0, "status": "OPEN"},
+        ]
+        found = mock_broker(responder(200, {"data": rows})).orders()
+        assert [o.average_price for o in found] == [Decimal("2895.5"), None]
+        assert [o.price for o in found] == [Decimal(2900), None]
+
+    def test_funds_are_the_live_balance(self, live_env):
+        data = {"available": {"live_balance": 1000}, "utilised": {"debits": 50}}
+        funds = mock_broker(responder(200, {"data": data})).funds()
+        assert (funds.available, funds.used) == (Decimal(1000), Decimal(50))
+
+    def test_a_missing_balance_is_an_error_and_not_zero(self, live_env):
+        with pytest.raises(BrokerError, match="no available balance"):
+            mock_broker(responder(200, {"data": {}})).funds()

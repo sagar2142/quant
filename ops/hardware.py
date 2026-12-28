@@ -31,10 +31,13 @@ from __future__ import annotations
 import ctypes
 import os
 import platform
-import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
+
+from ops.gpu import GpuDevice, gpu_devices
+from ops.probe import run_probe
 
 __all__ = [
     "GpuDevice",
@@ -65,16 +68,6 @@ UNKNOWN_MEMORY_WORKERS = 2
 #: Past roughly here the per-worker startup and the IPC of shipping a panel to
 #: each of them start to dominate whatever is left to parallelise.
 ABSOLUTE_MAX_WORKERS = 64
-
-
-@dataclass(frozen=True)
-class GpuDevice:
-    """One accelerator, as reported by its own tooling."""
-
-    name: str
-    memory_mb: int | None
-    #: "cuda" or "unknown". The vendor's own word for what it is.
-    backend: str
 
 
 @dataclass(frozen=True)
@@ -126,30 +119,6 @@ class Hardware:
         return "\n".join(lines)
 
 
-def _run(command: list[str], timeout: int = 15) -> str:
-    """Run a probe and return its output, or an empty string.
-
-    The executable is resolved to a full path first. A bare name is looked up
-    in `PATH` at exec time, which on a shared machine is a path an attacker can
-    prepend to — and this module runs on an operator's workstation, so the
-    lookup happens here where it can be seen.
-    """
-    resolved = shutil.which(command[0])
-    if resolved is None:
-        return ""
-    try:
-        completed = subprocess.run(  # noqa: S603 - resolved path, fixed arguments
-            [resolved, *command[1:]],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return completed.stdout.strip()
-
-
 def _physical_cores() -> int | None:
     """Physical cores, or None when the platform will not say cheaply."""
     system = platform.system()
@@ -157,9 +126,9 @@ def _physical_cores() -> int | None:
         if system == "Linux":
             return _linux_physical_cores()
         if system == "Darwin":
-            return int(_run(["sysctl", "-n", "hw.physicalcpu"]) or 0) or None
+            return int(run_probe(["sysctl", "-n", "hw.physicalcpu"]) or 0) or None
         if system == "Windows":
-            counted = _run(
+            counted = run_probe(
                 [
                     "powershell",
                     "-NoProfile",
@@ -217,7 +186,10 @@ def _memory() -> tuple[int | None, int | None]:
         if system == "Windows":
             status = _MemoryStatusEx()
             status.dwLength = ctypes.sizeof(_MemoryStatusEx)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            # Looked up by name: the attribute does not exist on Linux, and the
+            # type checker there is right to say so.
+            windll: Any = getattr(ctypes, "windll", None)
+            if windll and windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
                 return int(status.ullTotalPhys), int(status.ullAvailPhys)
             return None, None
         if system == "Linux":
@@ -232,91 +204,13 @@ def _memory() -> tuple[int | None, int | None]:
             # excludes reclaimable page cache.
             return values.get("MemTotal"), values.get("MemAvailable", values.get("MemFree"))
         if system == "Darwin":
-            total = int(_run(["sysctl", "-n", "hw.memsize"]) or 0)
+            total = int(run_probe(["sysctl", "-n", "hw.memsize"]) or 0)
             # macOS has no cheap "available"; the total is the honest answer
             # and the headroom factor covers the difference.
             return total, None
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return None, None
     return None, None
-
-
-def _cupy_devices() -> tuple[GpuDevice, ...]:
-    """Devices CuPy can open, or none."""
-    try:
-        import cupy  # type: ignore[import-not-found] # noqa: PLC0415 - optional
-
-        found = []
-        for index in range(cupy.cuda.runtime.getDeviceCount()):
-            properties = cupy.cuda.runtime.getDeviceProperties(index)
-            found.append(
-                GpuDevice(
-                    name=properties["name"].decode(errors="replace"),
-                    memory_mb=int(properties["totalGlobalMem"] / 1e6),
-                    backend="cuda",
-                )
-            )
-    except Exception:  # noqa: BLE001 - absent, broken or driverless all mean "no"
-        return ()
-    return tuple(found)
-
-
-def _torch_devices() -> tuple[GpuDevice, ...]:
-    """Devices Torch can open, or none."""
-    try:
-        import torch  # type: ignore[import-not-found] # noqa: PLC0415 - optional
-
-        if not torch.cuda.is_available():
-            return ()
-        found = [
-            GpuDevice(
-                name=torch.cuda.get_device_name(index),
-                memory_mb=int(torch.cuda.get_device_properties(index).total_memory / 1e6),
-                backend="cuda",
-            )
-            for index in range(torch.cuda.device_count())
-        ]
-    except Exception:  # noqa: BLE001 - as above
-        return ()
-    return tuple(found)
-
-
-def _smi_devices() -> tuple[GpuDevice, ...]:
-    """What the driver reports, for a machine with no Python GPU stack.
-
-    Reported so the console can say "there is a card here, and nothing
-    installed that could use it" — which is actionable, where silence is not.
-    """
-    output = _run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"])
-    found = []
-    for line in output.splitlines():
-        name, _, memory = line.partition(",")
-        digits = "".join(c for c in memory if c.isdigit())
-        if name.strip():
-            found.append(
-                GpuDevice(
-                    name=name.strip(),
-                    memory_mb=int(digits) if digits else None,
-                    backend="cuda",
-                )
-            )
-    return tuple(found)
-
-
-def gpu_devices() -> tuple[GpuDevice, ...]:
-    """Accelerators this process could actually use.
-
-    **Detected, never assumed, and never used without a verified path.** A GPU
-    that exists is not a GPU that helps: the backtest loop is a sequential
-    state machine over `Decimal` money and has nothing to offer one. What this
-    answers is "could an accelerated path run here", so the console can say so
-    and a future kernel has something to gate on.
-
-    The libraries are asked first, because a device CuPy cannot open is not a
-    device this process can use; the driver is asked last so a machine with a
-    card and no Python GPU stack is still reported rather than looking bare.
-    """
-    return _cupy_devices() or _torch_devices() or _smi_devices()
 
 
 def detect(probe_gpu: bool = True) -> Hardware:

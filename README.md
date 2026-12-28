@@ -47,7 +47,7 @@ start. To reapply from scratch: `docker compose down -v; docker compose up -d po
 # New here? The research loop, explained end to end
 .\.venv\Scripts\python.exe -m apps.cli.tutorial
 .\.venv\Scripts\python.exe -m apps.cli.tutorial --principles
-# ...or the Tutorial screen in the console (key 't'), shown on first visit
+# ...or Guide in the console
 
 # Factor lab — score a signal against forward returns in about a second
 .\.venv\Scripts\python.exe -m apps.cli.factor momentum_12_1
@@ -177,6 +177,36 @@ also refuses to start when the port is already held, and names the process
 holding it, since a stale server from an earlier session presents as edits that
 appear to do nothing.
 
+### What is where
+
+| Screen | Answers |
+|---|---|
+| Today | Is everything all right, and what needs you |
+| Markets | Charts and a watchlist, with live prices while the exchange is open |
+| Research | One security in depth, what the algorithm would do with it and why, screener, pairs, sectors, registered questions, factors, backtests, risk model |
+| Paper account | The orders the algorithm wants next, and what the simulated books hold, traded, owe in tax, and how far they are from their backtest |
+| Live trading | Order ticket with its risk check, the broker's book, and what fills cost |
+| System | Evening run, data feeds, readiness and sign-offs, risk limits and live-trading locks |
+| Guide | The research loop, and every screen with a link |
+
+**Following one share from question to answer.** Research, Security describes it.
+Research, Decision says whether the algorithm would hold it, which rule
+decided, what could stop an order, and whether anything has shown that the
+algorithm works. Paper account, Next orders lists what it wants bought and
+sold, for the paper account or for an amount of cash you type in. Neither
+screen can place an order.
+
+**Live prices are for looking at.** They come from Yahoo, usually a few seconds
+after the trade, and every one is shown with its age. The algorithm decides
+once a day on closing prices and never sees them.
+
+**Stop trading** is on every screen. It takes the word KILL and a reason. There
+is no release button: releasing is a command, with a name and what was fixed.
+
+```powershell
+.\.venv\Scripts\python.exe -m apps.cli.release_stop --operator NAME --reason "what was fixed"
+```
+
 ### Console API authentication
 
 The API is unauthenticated on loopback for *reads* and refuses *mutations*
@@ -186,8 +216,7 @@ until you configure a token:
 # generate one, put it in .env, restart both servers
 NEUTRON_API_TOKEN=<64 hex chars>
 
-# the console picks it up from the same variable
-$env:NEUTRON_API_TOKEN="..."; $env:NEUTRON_API_PORT=8010; npm run dev
+# the console's proxy reads the same line, so there is nothing else to set
 ```
 
 **Unset**: analytics and screens work; `/kill` and `/kill/release` return 503.

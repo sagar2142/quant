@@ -27,7 +27,6 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
@@ -46,72 +45,17 @@ from engine.backtest.context import (
 )
 from engine.backtest.execution import execute_order
 from engine.backtest.fills import FillModel
+from engine.backtest.ledger import equity_row, marks_from, safe_equity
 from engine.backtest.sizing import OrderPlanner, SizingConfig
+from engine.backtest.slices import (
+    rows_by_instrument,
+    session_bounds,
+    visible_prefix,
+)
 from engine.costs.model import CostModel
 from quant.strategies.base import MarketView, Strategy, partition_by_instrument
 
 __all__ = ["BacktestEngine"]
-
-
-def _to_decimal(value: float) -> Decimal:
-    """float64 price -> Decimal, without inheriting binary representation error.
-
-    Via str, deliberately: Decimal(0.1) is 0.1000000000000000055511151231257827,
-    while Decimal(str(0.1)) is exactly 0.1 (§14.1.2).
-    """
-    return Decimal(str(value))
-
-
-def _session_bounds(history: pl.DataFrame, timestamps: list[datetime]) -> list[pl.DataFrame]:
-    """One frame per session, cut by binary search rather than by filtering.
-
-    The history is sorted by `event_time`, so every session is a contiguous
-    block of rows and its bounds are two searches. Filtering for each of them
-    instead scanned the whole panel once per bar.
-    """
-    if history.is_empty():
-        return [history for _ in timestamps]
-    column = history["event_time"].to_numpy()
-    wanted = np.array([np.datetime64(t.replace(tzinfo=None)) for t in timestamps])
-    starts = np.searchsorted(column, wanted, side="left")
-    ends = np.searchsorted(column, wanted, side="right")
-    return [history.slice(int(a), int(b - a)) for a, b in zip(starts, ends, strict=True)]
-
-
-def _rows_by_instrument(rows: pl.DataFrame) -> dict[InstrumentId, dict[str, Any]]:
-    """One session's bars, keyed by instrument.
-
-    The execution path fills several orders from the same session, and looking
-    each one up with a `filter` built a Polars plan per fill. First row wins,
-    matching the `row(0)` the filter path took when a session carried more than
-    one bar for a name.
-    """
-    found: dict[InstrumentId, dict[str, Any]] = {}
-    for row in rows.to_dicts():
-        found.setdefault(row["instrument_id"], row)
-    return found
-
-
-def _visible_prefix(history: pl.DataFrame, timestamps: list[datetime]) -> list[pl.DataFrame]:
-    """What is observable at each decision time, as a slice per bar.
-
-    Only valid when `receive_time` is non-decreasing across the frame — then
-    "everything received by T" is a prefix. When it is not, this returns empty
-    frames and the caller falls back to filtering, because a prefix would
-    silently be the wrong rows: a late-arriving bar would be visible before it
-    arrived, which is the one failure this engine exists to prevent (§7.6).
-    """
-    if history.is_empty():
-        return [history for _ in timestamps]
-    received = history["receive_time"].to_numpy()
-    if received.size > 1 and bool(np.any(received[1:] < received[:-1])):
-        return []
-    # Cut at the decision time, not the bar stamp: `_build_view` filters on
-    # `as_decision_time(...)`, and cutting anywhere else would show a strategy
-    # a different set of rows than the filter did.
-    wanted = np.array([np.datetime64(as_decision_time(t).replace(tzinfo=None)) for t in timestamps])
-    cuts = np.searchsorted(received, wanted, side="right")
-    return [history.slice(0, int(c)) for c in cuts]
 
 
 class BacktestEngine:
@@ -224,8 +168,8 @@ class BacktestEngine:
         # unfiltered history, because a strategy may legitimately look outside
         # its tradable set for context.
         tradable = history.filter(pl.col("instrument_id").is_in(list(universe)))
-        sessions = _session_bounds(tradable, timestamps)
-        visible = _visible_prefix(history, timestamps)
+        sessions = session_bounds(tradable, timestamps)
+        visible = visible_prefix(history, timestamps)
 
         # The last close *observable* at each decision point, folded forward
         # one prefix at a time.
@@ -252,7 +196,7 @@ class BacktestEngine:
 
             self._apply_corporate_actions(portfolio, decision_ts, execution_ts)
 
-            marks = self._marks_from(sessions[index])
+            marks = marks_from(sessions[index])
             last_marks.update(marks)
 
             if visible:
@@ -284,7 +228,7 @@ class BacktestEngine:
             # buy filled at an open of 130 against a close of 100 showed a 23%
             # loss on the bar *preceding* the trade. The fill now lands in the
             # row for T+1, valued at T+1's close, where it happened.
-            state.equity.append(self._equity_row(decision_ts, portfolio, last_marks))
+            state.equity.append(equity_row(decision_ts, portfolio, last_marks))
             if index + 1 < lookback:
                 continue
 
@@ -309,7 +253,7 @@ class BacktestEngine:
             )
             targets = self.strategy(view)
 
-            equity = self._safe_equity(portfolio, last_marks)
+            equity = safe_equity(portfolio, last_marks)
             # Sizing still uses the session's own marks: a name with no bar
             # today cannot be traded today, and pricing an order off a stale
             # close would be an order at a price that does not exist.
@@ -318,7 +262,7 @@ class BacktestEngine:
 
             # One index for the whole execution bar rather than a filter per
             # order. Built only when there are orders to fill.
-            execution_rows = _rows_by_instrument(sessions[index + 1]) if orders else {}
+            execution_rows = rows_by_instrument(sessions[index + 1]) if orders else {}
             for instrument_id, quantity in orders:
                 if execute_order(
                     self,
@@ -334,8 +278,8 @@ class BacktestEngine:
         # This is also where the last execution bar's fills are recorded, since
         # the loop stops one short of it.
         if timestamps:
-            last_marks.update(self._marks_from(sessions[-1]))
-            state.equity.append(self._equity_row(timestamps[-1], portfolio, last_marks))
+            last_marks.update(marks_from(sessions[-1]))
+            state.equity.append(equity_row(timestamps[-1], portfolio, last_marks))
 
         result.equity_curve = pl.DataFrame(state.equity) if state.equity else pl.DataFrame()
         result.trades = pl.DataFrame(state.trades) if state.trades else pl.DataFrame()
@@ -411,21 +355,6 @@ class BacktestEngine:
         if charge > 0:
             portfolio.apply_funding(charge)
 
-    @staticmethod
-    def _marks_from(rows: pl.DataFrame) -> dict[InstrumentId, Decimal]:
-        """Closes for one session, from rows already isolated.
-
-        Two column reads and a zip, not `to_dicts()`. The dict-per-row form
-        allocated one dictionary per bar per name — three million of them on a
-        seven-year panel — to read two fields from each.
-        """
-        return {
-            instrument_id: _to_decimal(close)
-            for instrument_id, close in zip(
-                rows["instrument_id"].to_list(), rows["close"].to_list(), strict=True
-            )
-        }
-
     def _apply_corporate_actions(
         self, portfolio: Portfolio, previous_ts: datetime, current_ts: datetime
     ) -> None:
@@ -436,36 +365,3 @@ class BacktestEngine:
                     portfolio.apply_split(instrument_id, action.ratio)
                 elif action.action_type is ActionType.DIVIDEND:
                     portfolio.apply_dividend(instrument_id, action.cash_per_share)
-
-    @staticmethod
-    def _safe_equity(portfolio: Portfolio, marks: dict[InstrumentId, Decimal]) -> Decimal:
-        """Equity from cumulative last-seen marks.
-
-        `Portfolio.equity` deliberately raises on a missing mark; this
-        tolerates one. The average-price fallback survives only as a guard for
-        a position whose instrument never printed a bar — which cannot happen
-        to a position acquired through this engine, since the fill itself came
-        from a bar.
-        """
-        total = portfolio.cash
-        for instrument_id, position in portfolio.open_positions().items():
-            price = marks.get(instrument_id, position.average_price)
-            total += position.market_value(price)
-        return total
-
-    @staticmethod
-    def _equity_row(
-        timestamp: datetime, portfolio: Portfolio, marks: dict[InstrumentId, Decimal]
-    ) -> dict[str, object]:
-        """One curve row, valued off cumulative last-seen marks."""
-        position_value = Decimal(0)
-        for instrument_id, position in portfolio.open_positions().items():
-            price = marks.get(instrument_id, position.average_price)
-            position_value += position.market_value(price)
-        return {
-            "event_time": timestamp,
-            "equity": float(portfolio.cash + position_value),
-            "cash": float(portfolio.cash),
-            "positions": len(portfolio.open_positions()),
-            "fees_paid": float(portfolio.fees_paid),
-        }

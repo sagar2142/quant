@@ -12,19 +12,19 @@
  * and rolling-volatility panes are derived here from the same back-adjusted
  * OHLC the candles use — one download, one truth, no second opinion.
  *
- * **The verdict block is not a recommendation.** ADF, KPSS and Hurst describe
- * whether a series has been mean-reverting, which is a property of the past.
- * It is shown next to the tail statistics precisely so that "tradable as mean
- * reversion" is read beside "this name has a fat left tail".
+ * **Nothing here is a recommendation.** ADF, KPSS and Hurst describe whether a
+ * series has been mean-reverting, which is a property of the past. The block
+ * that reports them was headed "Verdict", and was read as one. What the
+ * algorithm would do with the share is on the Decision tab.
  */
 
 import { useCallback, useEffect, useState } from "react";
+import { formatPercent } from "../format";
 import { Block } from "./Block";
 import { usePopouts } from "./Popout";
 import { Chart } from "./Chart";
 import { MiniChart, drawdownSeries, histogram, returnSeries, rollingVol } from "./MiniChart";
 import { OptionChain } from "./OptionChain";
-import { SymbolSearch } from "./SymbolSearch";
 
 const VOL_WINDOW = 21;
 
@@ -66,6 +66,7 @@ interface Security {
   vol_regime: string;
   is_implausible: boolean;
   fat_left_tail: boolean;
+  adjusted: boolean;
 }
 
 interface Ohlc {
@@ -76,12 +77,12 @@ interface Ohlc {
 
 function pct(value: number | null | undefined, digits = 2): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  return `${(value * 100).toFixed(digits)}%`;
+  return `${(value * 100).toFixed(digits)}%`.replace("-", "−");
 }
 
 function num(value: number | null | undefined, digits = 2): string {
   if (value == null || !Number.isFinite(value)) return "—";
-  return value.toFixed(digits);
+  return value.toFixed(digits).replace("-", "−");
 }
 
 function money(value: number | null | undefined): string {
@@ -108,9 +109,9 @@ function signOf(value: number | null | undefined): "up" | "down" | undefined {
 export interface ResearchProps {
   symbol: string;
   venue: string;
-  onSymbolChange: (symbol: string) => void;
-  onVenueChange: (venue: string) => void;
   onTrade?: (symbol: string) => void;
+  /** What the algorithm makes of it. */
+  onDecision?: () => void;
   /** Send an option contract to the ticket. */
   onTradeContract?: (
     symbol: string,
@@ -121,9 +122,8 @@ export interface ResearchProps {
 export function Research({
   symbol,
   venue,
-  onSymbolChange,
-  onVenueChange,
   onTrade,
+  onDecision,
   onTradeContract,
 }: ResearchProps) {
   const [security, setSecurity] = useState<Security | null>(null);
@@ -147,13 +147,22 @@ export function Research({
     [],
   );
 
-  const load = useCallback(() => {
+  useEffect(() => {
     if (!symbol) {
       setSecurity(null);
       setSeries(null);
       setError("");
+      setLoading(false);
       return;
     }
+    // Two names picked in quick succession are two requests, and the first can
+    // answer last. Without this the page would show one company's figures under
+    // the other's name.
+    // The old figures are cleared for the same reason: they would sit there
+    // labelled with the new name until the answer arrived.
+    let current = true;
+    setSecurity(null);
+    setSeries(null);
     setLoading(true);
     setError("");
     const query = `venue=${encodeURIComponent(venue)}`;
@@ -170,20 +179,23 @@ export function Research({
       ),
     ])
       .then(([profile, ohlc]) => {
+        if (!current) return;
         setSecurity(profile);
         setSeries(ohlc);
       })
       .catch((exc: Error) => {
+        if (!current) return;
         setSecurity(null);
         setSeries(null);
         setError(exc.message);
       })
-      .finally(() => setLoading(false));
+      .finally(() => {
+        if (current) setLoading(false);
+      });
+    return () => {
+      current = false;
+    };
   }, [symbol, venue]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
 
   useEffect(() => {
     if (!symbol) {
@@ -211,33 +223,44 @@ export function Research({
   return (
     <section className="research" aria-label="Security analysis">
       <header className="charts-bar">
-        <SymbolSearch
-          symbol={symbol}
-          venue={venue}
-          onSymbolChange={onSymbolChange}
-          onVenueChange={onVenueChange}
-        />
+        {symbol && <h2 className="research-name">{symbol}</h2>}
         {security && (
           <>
             <span className="research-price mono">{security.last_close.toFixed(2)}</span>
-            <span className="muted">{security.observations.toLocaleString()} sessions</span>
+            <span className="muted">
+              Last close on {venue}, {security.observations.toLocaleString("en-IN")} sessions
+            </span>
+            {!security.adjusted && (
+              <span
+                className="badge blocked"
+                title="The list of splits and bonuses could not be fetched. One inside this history will look like a crash."
+              >
+                Not adjusted for splits
+              </span>
+            )}
             {security.is_implausible && (
               <span className="badge blocked" title="The series contains moves the data quality checks flagged">
-                implausible data
+                Doubtful data
               </span>
             )}
           </>
         )}
-        {onTrade && symbol && (
-          <button type="button" className="ghost" onClick={() => onTrade(symbol)}>
-            trade
+        {onDecision && symbol && (
+          <button type="button" className="ghost" onClick={onDecision}>
+            See the decision
           </button>
         )}
-        <span className="charts-hint">{loading ? "loading…" : error}</span>
+        {onTrade && symbol && (
+          <button type="button" className="ghost" onClick={() => onTrade(symbol)}>
+            Write an order
+          </button>
+        )}
       </header>
 
-      {!symbol && <p className="empty">Select a security to begin.</p>}
+      {!symbol && <p className="empty">Find a security with the search at the top, or press Ctrl K.</p>}
       {error && symbol && <p className="ticket-message">{error}</p>}
+
+      {symbol && loading && !security && <p className="empty">Reading {symbol}…</p>}
 
       {symbol && security && (
         <div className={expanded ? "research-grid is-expanded" : "research-grid"}>
@@ -259,9 +282,9 @@ export function Research({
           >
             <dl className="stats">
               {security.horizons.map((h) => (
-                <Stat key={h.label} label={h.label} value={pct(h.value)} tone={signOf(h.value)} />
+                <Stat key={h.label} label={h.label} value={formatPercent(h.value)} tone={signOf(h.value)} />
               ))}
-              <Stat label="CAGR" value={pct(security.cagr)} tone={signOf(security.cagr)} />
+              <Stat label="CAGR" value={formatPercent(security.cagr)} tone={signOf(security.cagr)} />
               <Stat label="hit rate" value={pct(security.hit_rate)} />
             </dl>
           </Block>
@@ -301,7 +324,7 @@ export function Research({
             <MiniChart
               values={drawdown}
               kind="area"
-              colour="#ef5350"
+              colour="--loss"
               baseline={0}
               height={expanded === "drawdown" ? Math.max(160, window.innerHeight - 280) : 104}
             />
@@ -322,7 +345,7 @@ export function Research({
             <MiniChart
               values={bars.counts}
               kind="histogram"
-              colour="#4a9eff"
+              colour="--series-1"
               height={expanded === "histogram" ? Math.max(160, window.innerHeight - 280) : 104}
               first={pct(bars.low)}
               last={pct(bars.high)}
@@ -360,7 +383,7 @@ export function Research({
             <MiniChart
               values={vol}
               kind="line"
-              colour="#f0a93b"
+              colour="--series-1"
               height={expanded === "vol" ? Math.max(160, window.innerHeight - 280) : 104}
             />
             <dl className="stats compact">
@@ -424,7 +447,7 @@ export function Research({
             </Block>
           )}
 
-          <Block title="Verdict" id="verdict" wide expanded={expanded === "verdict"} onToggle={toggle}
+          <Block title="How the price behaves" id="verdict" wide expanded={expanded === "verdict"} onToggle={toggle}
             popWindow={popouts.windows.get("verdict") ?? null}
             onPopout={popouts.toggle}
           >

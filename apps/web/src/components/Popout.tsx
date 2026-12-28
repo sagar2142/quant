@@ -28,6 +28,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { onThemeChange } from "../theme";
 
 /** Copy every stylesheet from the host document into a popped-out one. */
 function adoptStyles(target: Document): () => void {
@@ -49,14 +50,29 @@ function adoptStyles(target: Document): () => void {
   return () => observer.disconnect();
 }
 
+/**
+ * Keep a window in the console's colours.
+ *
+ * The theme lives on the root element, and a fresh document has none, so a
+ * panel would open in light whatever the console was set to. Followed rather
+ * than copied once: switching theme should not leave one window behind.
+ */
+function followTheme(target: Document): () => void {
+  const copy = () => {
+    for (const name of ["data-theme", "data-colourblind"]) {
+      const value = document.documentElement.getAttribute(name);
+      if (value === null) target.documentElement.removeAttribute(name);
+      else target.documentElement.setAttribute(name, value);
+    }
+  };
+  copy();
+  return onThemeChange(copy);
+}
+
 /** Prepare a freshly opened window to host a panel. */
 function dress(child: Window, title: string): HTMLElement {
   child.document.title = `${title} · Neutron`;
-  // The theme lives on the root element and the background on the body; a
-  // fresh document has neither, so the panel would open on white.
-  child.document.documentElement.setAttribute("data-theme", "dark");
-  child.document.body.style.margin = "0";
-  child.document.body.style.background = "#0b0d10";
+  child.document.documentElement.lang = "en";
 
   const host = child.document.createElement("div");
   host.className = "popout-root";
@@ -88,6 +104,7 @@ export function Popout({ title, target, onClose, children }: PopoutProps) {
 
     const host = dress(target, title);
     const stopWatching = adoptStyles(target.document);
+    const stopFollowing = followTheme(target.document);
 
     const handleUnload = () => closeRef.current();
     target.addEventListener("beforeunload", handleUnload);
@@ -107,6 +124,7 @@ export function Popout({ title, target, onClose, children }: PopoutProps) {
       // problem. The window belongs to `usePopouts`, which opened it; this
       // effect only borrows it to portal into.
       stopWatching();
+      stopFollowing();
       target.removeEventListener("beforeunload", handleUnload);
       window.removeEventListener("beforeunload", closeChild);
       host.remove();

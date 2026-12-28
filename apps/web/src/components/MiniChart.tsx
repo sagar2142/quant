@@ -13,6 +13,7 @@
  */
 
 import { useCallback, useEffect, useRef } from "react";
+import { cssColour, useThemeTick } from "../theme";
 
 export type MiniKind = "line" | "area" | "histogram";
 
@@ -20,7 +21,8 @@ export interface MiniChartProps {
   values: number[];
   kind?: MiniKind;
   height?: number;
-  colour?: string;
+  /** A CSS variable, such as `--loss`. */
+  colour?: `--${string}`;
   /** Draw a reference line at this value, e.g. zero. */
   baseline?: number;
   /** Labels for the first and last point, drawn at the ends. */
@@ -28,20 +30,18 @@ export interface MiniChartProps {
   last?: string;
 }
 
-const AXIS = "#5e6772";
-const GRID = "#1e2329";
-
 export function MiniChart({
   values,
   kind = "line",
   height = 96,
-  colour = "#4a9eff",
+  colour = "--series-1",
   baseline,
   first,
   last,
 }: MiniChartProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const themeTick = useThemeTick();
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
@@ -52,24 +52,32 @@ export function MiniChart({
 
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
-    canvas.height = height * ratio;
+    // Measured, not assumed. Width already came from the box; height did
+    // not, so any disagreement between the two -- a shrunk flex item, a
+    // constrained row -- became a canvas drawn outside its own pane.
+    const box = wrap.clientHeight || height;
+    canvas.height = box * ratio;
     canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
+    canvas.style.height = `${box}px`;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-    ctx.clearRect(0, 0, width, height);
-    ctx.font = "9px ui-monospace, monospace";
+    ctx.clearRect(0, 0, width, box);
+    ctx.font = `12px ${cssColour(canvas, "--font-ui")}`;
+    // Read at draw time: a canvas cannot follow a CSS variable.
+    const ink = cssColour(canvas, colour);
+    const axis = cssColour(canvas, "--chart-axis");
+    const grid = cssColour(canvas, "--chart-crosshair");
 
     const usable = values.filter((v) => Number.isFinite(v));
     if (usable.length === 0) {
-      ctx.fillStyle = AXIS;
-      ctx.fillText("no data", 4, height / 2);
+      ctx.fillStyle = axis;
+      ctx.fillText("no data", 4, box / 2);
       return;
     }
 
-    const pad = { top: 6, right: 4, bottom: first || last ? 12 : 4, left: 4 };
-    const plotH = height - pad.top - pad.bottom;
+    const pad = { top: 6, right: 4, bottom: first || last ? 18 : 4, left: 4 };
+    const plotH = box - pad.top - pad.bottom;
     const plotW = width - pad.left - pad.right;
 
     let low = Math.min(...usable);
@@ -89,7 +97,7 @@ export function MiniChart({
 
     if (baseline != null) {
       const y = Math.round(toY(baseline)) + 0.5;
-      ctx.strokeStyle = GRID;
+      ctx.strokeStyle = grid;
       ctx.beginPath();
       ctx.moveTo(pad.left, y);
       ctx.lineTo(width - pad.right, y);
@@ -98,7 +106,7 @@ export function MiniChart({
 
     if (kind === "histogram") {
       const slot = plotW / values.length;
-      ctx.fillStyle = colour;
+      ctx.fillStyle = ink;
       values.forEach((v, i) => {
         if (!Number.isFinite(v)) return;
         const y = toY(v);
@@ -128,8 +136,10 @@ export function MiniChart({
         ctx.lineTo(pad.left + (values.length - 1) * step, zero);
         ctx.lineTo(pad.left, zero);
         ctx.closePath();
-        ctx.fillStyle = `${colour}33`;
+        ctx.globalAlpha = 0.18;
+        ctx.fillStyle = ink;
         ctx.fill();
+        ctx.globalAlpha = 1;
         ctx.beginPath();
         started = false;
         values.forEach((v, i) => {
@@ -146,20 +156,22 @@ export function MiniChart({
           }
         });
       }
-      ctx.strokeStyle = colour;
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = ink;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
 
     if (first || last) {
-      ctx.fillStyle = AXIS;
-      if (first) ctx.fillText(first, pad.left, height - 2);
+      ctx.fillStyle = axis;
+      if (first) ctx.fillText(first, pad.left, box - 4);
       if (last) {
         const w = ctx.measureText(last).width;
-        ctx.fillText(last, width - pad.right - w, height - 2);
+        ctx.fillText(last, width - pad.right - w, box - 4);
       }
     }
-  }, [values, kind, height, colour, baseline, first, last]);
+    // `themeTick` is what redraws the picture when the theme changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [values, kind, height, colour, baseline, first, last, themeTick]);
 
   useEffect(() => {
     draw();

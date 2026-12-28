@@ -1,0 +1,157 @@
+/* Colour, type and spacing — MASTER_PLAN §12.2, §12.3, §12.4.
+ *
+ * The single source for all three. No other file names a colour.
+ *
+ * The interface itself is neutral: buttons, tabs and selections are ink on
+ * paper. Colour is kept for meaning, so red on this screen is always a loss or
+ * a halt and never a decoration. */
+
+:root {
+  /* ── surfaces ───────────────────────────────────────────────────────── */
+  --bg-base: #f5f5f4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-inset: #ececea;
+  --bg-hover: #f1f1ef;
+  --bg-selected: #e6e6e3;
+  --border: #e1e1de;
+  --border-strong: #c2c2be;
+
+  /* ── text. Every pair below clears 4.5:1 on every surface above. ────── */
+  --text-primary: #17191b;
+  --text-secondary: #4f555c;
+  --text-tertiary: #62686f;
+  --on-ink: #ffffff;
+
+  /* ── meaning ────────────────────────────────────────────────────────── */
+  --profit: #0a7355;
+  --loss: #b83227;
+  --warn: #8a5200;
+  --critical: #b3261e;
+  --neutral-flat: #4f555c;
+  /* Links and the focus ring. Never a button, never a selection. */
+  --accent: #1c62b8;
+
+  /* Fills that carry text. Separate from the text colours because a colour
+   * that reads well as text is usually wrong as a background. */
+  --profit-fill: #0a7355;
+  --on-profit: #ffffff;
+  --loss-fill: #b83227;
+  --on-loss: #ffffff;
+  --critical-fill: #c4212a;
+  --on-critical: #ffffff;
+
+  /* ── chart series, in fixed order. Checked for colour-blind separation. */
+  --series-1: #257de0;
+  --series-2: #f47230;
+  --series-3: #00b894;
+  --chart-grid: #e7e7e2;
+  --chart-axis: #62686f;
+  --chart-crosshair: #8d939a;
+
+  --shadow-menu: 0 8px 28px rgb(23 25 27 / 0.14), 0 1px 3px rgb(23 25 27 / 0.1);
+
+  /* ── type ───────────────────────────────────────────────────────────── */
+  --font-ui: "IBM Plex Sans Variable", "Segoe UI", system-ui, sans-serif;
+  /* Identifiers and commands only. Figures use the interface face with
+   * tabular digits: it lines up just as well and reads faster. */
+  --font-mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, monospace;
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 17px;
+  --text-xl: 22px;
+  --text-hero: 34px;
+
+  /* ── spacing: 4px base, nothing else (§12.4) ────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-12: 48px;
+
+  --control-sm: 28px;
+  --control-md: 34px;
+  --control-lg: 38px;
+  --row: 34px;
+
+  --side-width: 216px;
+  --side-narrow: 60px;
+  --topbar-height: 56px;
+
+  --radius-control: 6px;
+  --radius-panel: 10px;
+
+  /* ── z-index: fixed scale, no ad-hoc values (§12.12) ────────────────── */
+  --z-sticky-header: 10;
+  --z-chrome: 20;
+  --z-popover: 100;
+  --z-modal: 200;
+
+  /* ── motion (§12.5). Nothing over 200ms, anywhere. ──────────────────── */
+  --transition: 120ms ease-out;
+
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  --bg-base: #111315;
+  --bg-surface: #181b1e;
+  --bg-elevated: #22262a;
+  --bg-inset: #0c0e10;
+  --bg-hover: #202428;
+  --bg-selected: #2a2f34;
+  --border: #292d32;
+  --border-strong: #434a51;
+
+  --text-primary: #eceef0;
+  --text-secondary: #a9b0b8;
+  --text-tertiary: #8b939c;
+  --on-ink: #111315;
+
+  --profit: #3fbf95;
+  --loss: #f27d74;
+  --warn: #e0a340;
+  --critical: #ff8d85;
+  --neutral-flat: #a9b0b8;
+  --accent: #7ab2f5;
+
+  --profit-fill: #3fbf95;
+  --on-profit: #06140f;
+  --loss-fill: #f27d74;
+  --on-loss: #1c0705;
+  --critical-fill: #c4212a;
+  --on-critical: #ffffff;
+
+  --series-1: #338ced;
+  --series-2: #e76624;
+  --series-3: #00a888;
+  --chart-grid: #272b30;
+  --chart-axis: #8b939c;
+  --chart-crosshair: #6d757e;
+
+  --shadow-menu: 0 10px 32px rgb(0 0 0 / 0.5), 0 1px 3px rgb(0 0 0 / 0.4);
+
+  color-scheme: dark;
+}
+
+/* Red and green become orange and blue. The toggle is a convenience: every
+ * gain and loss also carries a sign, so colour is never the only cue. */
+:root[data-colourblind="true"] {
+  --profit: #1c62b8;
+  --loss: #a24a00;
+  --profit-fill: #1c62b8;
+  --loss-fill: #a24a00;
+}
+
+:root[data-theme="dark"][data-colourblind="true"] {
+  --profit: #7ab2f5;
+  --loss: #f0a050;
+  --profit-fill: #7ab2f5;
+  --on-profit: #06101c;
+  --loss-fill: #f0a050;
+  --on-loss: #1c0f02;
+}

@@ -79,7 +79,7 @@ export function Logo({ size = 20, wordmark = false, title }: LogoProps) {
   return (
     <span className="logo">
       {mark}
-      <span className="logo-word">NEUTRON</span>
+      <span className="logo-word">Neutron</span>
     </span>
   );
 }

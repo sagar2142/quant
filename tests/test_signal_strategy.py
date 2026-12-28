@@ -315,7 +315,17 @@ class TestLongShort:
     def test_gross_is_respected_across_both_legs(self):
         gross = Decimal("0.9")
         weights = (
-            SignalStrategy(self.scores(), top_fraction=Decimal("0.2"), gross=gross, long_only=False)
+            SignalStrategy(
+                self.scores(),
+                top_fraction=Decimal("0.2"),
+                gross=gross,
+                long_only=False,
+                # Lifted so it cannot bind: this test is about how gross is
+                # divided between the legs, and a handful of names at 0.9 gross
+                # is far above any sane position cap. What happens when the cap
+                # *does* bind is TestThePositionCapIsEnforced's subject.
+                max_position=Decimal("1"),
+            )
             .generate(self.view())
             .weights
         )
@@ -334,3 +344,54 @@ class TestLongShort:
             .weights
         )
         assert all(isinstance(w, Decimal) for w in weights.values())
+
+
+class TestThePositionCapIsEnforced:
+    """`max_position` is declared on the spec; the weighting must honour it.
+
+    The paper book was blocking every order it planned. `gross` was set to 0.9
+    on the reasoning that nine names come to 0.10 each and fit a 10% risk
+    limit -- but the universe filtered to eight, the equal weight became
+    0.1125, and the independent risk engine rejected all eight orders. Nothing
+    was wrong with any individual order: the breach was in the weighting, so
+    the cycle ran, planned, submitted nothing, and reported success.
+    """
+
+    def test_equal_weight_cannot_exceed_the_declared_cap(self):
+        frame = history({f"N{i:02d}": 0.01 for i in range(8)})
+        scores = scores_for({f"N{i:02d}": float(i) for i in range(8)})
+        held = SignalStrategy(
+            scores,
+            top_fraction=Decimal("1"),
+            gross=Decimal("0.9"),
+            max_position=Decimal("0.10"),
+        )(view_for(frame)).weights
+        assert len(held) == 8
+        # 0.9 / 8 is 0.1125 without the cap.
+        assert max(held.values()) == Decimal("0.10")
+
+    def test_a_concentrated_construction_is_capped_too(self):
+        frame = history({f"N{i:02d}": 0.01 for i in range(5)})
+        scores = scores_for({f"N{i:02d}": float(i) for i in range(5)})
+        held = SignalStrategy(
+            scores,
+            top_fraction=Decimal("1"),
+            construction=Construction.SCORE,
+            gross=Decimal("1"),
+            max_position=Decimal("0.20"),
+        )(view_for(frame)).weights
+        assert max(held.values()) <= Decimal("0.20")
+
+    def test_the_book_goes_under_gross_rather_than_over_the_cap(self):
+        """Clamping leaves the book under-deployed, and that is the point."""
+        frame = history({f"N{i:02d}": 0.01 for i in range(8)})
+        scores = scores_for({f"N{i:02d}": float(i) for i in range(8)})
+        held = SignalStrategy(
+            scores,
+            top_fraction=Decimal("1"),
+            gross=Decimal("0.9"),
+            max_position=Decimal("0.10"),
+        )(view_for(frame)).weights
+        # 8 x 0.10 = 0.80, short of the 0.90 asked for. Under-deployed cannot
+        # breach a limit; redistributing the difference would.
+        assert sum(held.values()) == Decimal("0.80")

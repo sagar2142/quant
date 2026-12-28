@@ -124,16 +124,24 @@ class MarketView:
         default=None, compare=False, repr=False
     )
 
-    def closes(self) -> pl.DataFrame:
+    def closes(self, last: int | None = None) -> pl.DataFrame:
         """Wide close-price matrix: one row per timestamp, one column per name.
 
         The natural shape for cross-sectional work.
+
+        Args:
+            last: Only the most recent this-many timestamps. Pass it whenever
+                the caller needs a window: pivoting everything on every bar is
+                quadratic in the length of a run. A name with no row inside the
+                window has no column, where the full matrix has an empty one.
         """
         if self.history.is_empty():
             return pl.DataFrame()
-        return self.history.pivot(on="instrument_id", index="event_time", values="close").sort(
-            "event_time"
-        )
+        rows = self.history
+        if last is not None:
+            recent = rows["event_time"].unique().sort(descending=True).head(last)
+            rows = rows.filter(pl.col("event_time") >= recent[-1])
+        return rows.pivot(on="instrument_id", index="event_time", values="close").sort("event_time")
 
     def series(self, instrument_id: InstrumentId) -> pl.DataFrame:
         """One instrument's observable history, ascending by time.

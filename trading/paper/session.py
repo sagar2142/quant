@@ -83,6 +83,13 @@ class CycleInputs:
     #: nothing is announced. The two are opposite findings and the risk engine
     #: reports the first as unmeasured rather than clear.
     days_to_results: dict[InstrumentId, int] = field(default_factory=dict)
+    #: Shares with no price in this session. Valued at their last known close,
+    #: because a book has to be valued, and never ordered at it: that price is
+    #: not on offer.
+    unpriced: frozenset[InstrumentId] = frozenset()
+    #: False on a session between rebalances: the book is valued and reconciled
+    #: and nothing is ordered.
+    trade: bool = True
 
 
 @dataclass(frozen=True)
@@ -109,6 +116,9 @@ class CycleReport:
 
     planned: int = 0
     blocked: list[BlockedOrder] = field(default_factory=list)
+    #: Shares held or wanted that had no price this session, so nothing was
+    #: ordered in them whatever the strategy asked for.
+    unpriced: list[InstrumentId] = field(default_factory=list)
     submitted: int = 0
     fills_applied: int = 0
     #: The fills themselves, in the order the broker reported them. Carried so
@@ -135,6 +145,7 @@ class CycleReport:
             f"fees {self.fees_paid:,.2f}",
         ]
         lines.extend(b.format() for b in self.blocked)
+        lines.extend(f"  NOT TRADED {i}: no price this session" for i in self.unpriced)
         lines.extend(f"  BROKER REJECT {r}" for r in self.broker_rejects)
         if self.reconciliation is not None:
             state = "clean" if self.reconciliation.is_clean else "BREAKS FOUND"
@@ -143,7 +154,6 @@ class CycleReport:
         if self.should_halt:
             lines.append("  ** HALT: unexplained break — no further cycles until cleared **")
         return "\n".join(lines)
-
 
 
 def _cluster_exposure(
@@ -217,7 +227,16 @@ class PaperSession:
             fill_marker=fill_marker,
         )
 
-        deltas = self.planner.plan(portfolio, inputs.weights, inputs.marks, opening_equity)
+        # Taken out before sizing, not after: the planner spends the proceeds of
+        # its sales, and a sale that cannot happen has none.
+        quoted = {i: p for i, p in inputs.marks.items() if i not in inputs.unpriced}
+        wanted = set(inputs.weights) | set(portfolio.open_positions())
+        report.unpriced = sorted(wanted & inputs.unpriced)
+        deltas = (
+            self.planner.plan(portfolio, inputs.weights, quoted, opening_equity)
+            if inputs.trade
+            else []
+        )
         report.planned = len(deltas)
 
         # Signed notional of orders already sent this cycle. The portfolio does

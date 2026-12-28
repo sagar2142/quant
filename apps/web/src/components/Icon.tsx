@@ -17,6 +17,11 @@
  */
 
 export type IconName =
+  | "today"
+  | "paper"
+  | "live"
+  | "sun"
+  | "windows"
   | "check"
   | "cross"
   | "expand"
@@ -24,7 +29,6 @@ export type IconName =
   | "close"
   | "market"
   | "research"
-  | "trade"
   | "system"
   | "guide"
   | "search"
@@ -62,6 +66,44 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <line x1="6" y1="6" x2="18" y2="18" />
     </>
   ),
+  //: A gauge, for the opening page.
+  today: (
+    <>
+      <path d="M4 18a9 9 0 1 1 16 0" />
+      <line x1="12" y1="15" x2="16" y2="9" />
+    </>
+  ),
+  //: A ledger page, for the paper account.
+  paper: (
+    <>
+      <rect x="4" y="3" width="16" height="18" rx="2" />
+      <line x1="8" y1="8" x2="16" y2="8" />
+      <line x1="8" y1="12" x2="16" y2="12" />
+      <line x1="8" y1="16" x2="12" y2="16" />
+    </>
+  ),
+  //: Two directions, for order entry.
+  live: (
+    <>
+      <polyline points="4 9 8 5 12 9" />
+      <line x1="8" y1="5" x2="8" y2="19" />
+      <polyline points="12 15 16 19 20 15" />
+      <line x1="16" y1="19" x2="16" y2="5" />
+    </>
+  ),
+  //: Half light, half dark, for the display settings.
+  sun: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" />
+    </>
+  ),
+  windows: (
+    <>
+      <rect x="3" y="3" width="13" height="11" rx="2" />
+      <path d="M20 9v10a2 2 0 0 1-2 2H9" />
+    </>
+  ),
   //: Candles, for the charts workspace.
   market: (
     <>
@@ -79,21 +121,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <polyline points="8 12 10.5 9.5 13 12.5 15 10" />
     </>
   ),
-  //: Two directions, for order entry.
-  trade: (
-    <>
-      <polyline points="7 3 7 21" />
-      <polyline points="4 6 7 3 10 6" />
-      <polyline points="17 21 17 3" />
-      <polyline points="14 18 17 21 20 18" />
-    </>
-  ),
-  //: A warning triangle, for limits and gates.
+  //: A pulse, for the machine that runs all this.
   system: (
     <>
-      <path d="M12 3 L22 20 L2 20 Z" />
-      <line x1="12" y1="10" x2="12" y2="14" />
-      <line x1="12" y1="17" x2="12" y2="17" />
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <polyline points="6 13 9 13 11 9 13 16 15 13 18 13" />
     </>
   ),
   guide: (

@@ -103,7 +103,7 @@ def _cached_risk_model(
     Keyed on the *index* lake too, so backfilling the benchmark promotes the
     market factor from an equal-weight proxy to a real beta without a restart.
     """
-    from apps.api.analytics import _panel, benchmark  # noqa: PLC0415 - shares the cached panel
+    from apps.api.panel_source import _panel, benchmark  # noqa: PLC0415 - shares the cached panel
 
     del fingerprint, index_fingerprint  # cache identity only
     panel = _panel()
@@ -191,12 +191,13 @@ def _register_studies(router: APIRouter) -> None:
         two thirds of it turns out to be the market, which reframes what the
         factor work is actually moving.
         """
-        from apps.api.analytics import (  # noqa: PLC0415
+        from apps.api.book import DEFAULT_STATE_DIR  # noqa: PLC0415
+        from apps.api.marks import _latest_marks  # noqa: PLC0415
+        from apps.api.panel_source import (  # noqa: PLC0415
             DEFAULT_VENUE,
             _index_fingerprint,
             _lake_fingerprint,
         )
-        from apps.api.book import DEFAULT_STATE_DIR, _latest_marks  # noqa: PLC0415
         from trading.paper.state import PaperStateStore, StateCorruptError  # noqa: PLC0415
 
         store = PaperStateStore(DEFAULT_STATE_DIR)
@@ -260,7 +261,7 @@ def _register_studies(router: APIRouter) -> None:
         min_adv: float = Query(1e7, ge=0),
         buckets: int = Query(5, ge=2, le=10),
     ) -> FactorResponse:
-        from apps.api.analytics import _panel  # noqa: PLC0415 - shares the cached panel
+        from apps.api.panel_source import _panel  # noqa: PLC0415 - shares the cached panel
 
         try:
             chosen = Factor(name)

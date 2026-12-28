@@ -67,6 +67,10 @@ class SecurityResponse(BaseModel):
     is_implausible: bool
     fat_left_tail: bool
 
+    #: False when the split history could not be fetched, so the prices are raw
+    #: and a bonus issue in the window reads as a crash.
+    adjusted: bool
+
 
 class NameRow(BaseModel):
     symbol: str

@@ -22,6 +22,7 @@ import polars as pl
 
 from core.instruments import InstrumentId
 from quant.strategies.base import MarketView, Strategy, StrategySpec, TargetWeights
+from quant.strategies.weighting import capped
 
 __all__ = [
     "BuyAndHold",
@@ -62,7 +63,9 @@ class BuyAndHold(Strategy):
             return TargetWeights(view.as_of, {})
         count = self.universe_size or len(names)
         weight = self.gross / Decimal(count)
-        return TargetWeights(view.as_of, dict.fromkeys(names, weight))
+        return TargetWeights(
+            view.as_of, capped(dict.fromkeys(names, weight), self.spec.max_position)
+        )
 
 
 class SmaCrossover(Strategy):
@@ -125,7 +128,10 @@ class SmaCrossover(Strategy):
             return TargetWeights(view.as_of, {})
 
         weight = self.gross / Decimal(len(signals))
-        return TargetWeights(view.as_of, {k: v * weight for k, v in signals.items()})
+        return TargetWeights(
+            view.as_of,
+            capped({k: v * weight for k, v in signals.items()}, self.spec.max_position),
+        )
 
 
 class CrossSectionalMomentum(Strategy):
@@ -145,9 +151,11 @@ class CrossSectionalMomentum(Strategy):
         self,
         lookback_bars: int = 252,
         skip_bars: int = 21,
+        *,
         top_fraction: Decimal = Decimal("0.2"),
         gross: Decimal = Decimal(1),
         long_only: bool = True,
+        max_position: Decimal = Decimal("0.15"),
     ) -> None:
         if skip_bars >= lookback_bars:
             raise ValueError("skip window must be shorter than the lookback")
@@ -156,14 +164,22 @@ class CrossSectionalMomentum(Strategy):
                 name="xs_momentum",
                 universe="dynamic",
                 timeframe="1d",
+                # Every argument that changes the book, including the two
+                # that size it. The paper log writes this dict with each cycle
+                # so drift can rebuild the same strategy later (§35) -- and a
+                # spec missing `gross` or `max_position` rebuilds at the
+                # defaults, which is a different strategy holding different
+                # weights, not a small discrepancy.
                 parameters={
                     "lookback_bars": lookback_bars,
                     "skip_bars": skip_bars,
                     "top_fraction": str(top_fraction),
                     "long_only": long_only,
+                    "gross": str(gross),
+                    "max_position": str(max_position),
                 },
                 lookback=lookback_bars + 1,
-                max_position=Decimal("0.15"),
+                max_position=max_position,
                 max_gross=gross,
             )
         )
@@ -173,7 +189,12 @@ class CrossSectionalMomentum(Strategy):
         self.gross = gross
         self.long_only = long_only
 
-    def generate(self, view: MarketView) -> TargetWeights:
+    def scores(self, view: MarketView) -> dict[InstrumentId, float]:
+        """Each member's past return over the window, which is what it is ranked on.
+
+        Separate so a screen can say why a share was or was not chosen by
+        reading the ranking itself. Members with too little history are absent.
+        """
         scores: dict[InstrumentId, float] = {}
         for name in view.universe:
             series = view.series(name)
@@ -191,12 +212,19 @@ class CrossSectionalMomentum(Strategy):
             if start <= 0:
                 continue
             scores[name] = end / start - 1
+        return scores
 
+    def places(self, ranked: int) -> int:
+        """How many of `ranked` shares are held at once."""
+        return max(1, int(ranked * float(self.top_fraction)))
+
+    def generate(self, view: MarketView) -> TargetWeights:
+        scores = self.scores(view)
         if not scores:
             return TargetWeights(view.as_of, {})
 
         ranked = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
-        count = max(1, int(len(ranked) * float(self.top_fraction)))
+        count = self.places(len(ranked))
         longs = [name for name, _ in ranked[:count]]
         shorts = [] if self.long_only else [name for name, _ in ranked[-count:]]
 
@@ -210,7 +238,7 @@ class CrossSectionalMomentum(Strategy):
             per_name = (self.gross / 2) / Decimal(len(shorts))
             for name in shorts:
                 weights[name] = -per_name
-        return TargetWeights(view.as_of, weights)
+        return TargetWeights(view.as_of, capped(weights, self.spec.max_position))
 
 
 class RandomEntry(Strategy):

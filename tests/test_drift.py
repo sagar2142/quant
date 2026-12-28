@@ -188,3 +188,232 @@ class TestPaperStatus:
         """A drift number against guessed parameters is a different strategy."""
         found = paper_status_of(self.store(MIN_SESSIONS, strategy=""))
         assert "no strategy spec" in found.drift_reason
+
+
+class TestRebuildingTheStrategyFromTheLog:
+    """A drift number is only a comparison if both sides ran the same strategy.
+
+    Each cycle writes its full spec beside its equity for exactly this. The
+    failure to guard against is not a crash -- it is a rebuild that quietly
+    falls back to today's defaults and reports the difference between two
+    strategies as a property of one.
+    """
+
+    @staticmethod
+    def _log(tmp_path: Path, rows: list[dict]) -> PaperStateStore:
+        import json
+
+        store = PaperStateStore(tmp_path)
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        with (tmp_path / "paper_equity.ndjson").open("w", encoding="utf-8") as fh:
+            for row in rows:
+                fh.write(json.dumps(row) + "\n")
+        return store
+
+    @staticmethod
+    def _row(session: str, equity: str, **spec_over: object) -> dict:
+        spec = {
+            "lookback_bars": 60,
+            "skip_bars": 5,
+            "top_fraction": "0.3",
+            "long_only": True,
+            "gross": "0.9",
+            "max_position": "0.10",
+        }
+        spec.update(spec_over)
+        return {
+            "at": f"{session}T12:00:00+00:00",
+            "session": session,
+            "equity": equity,
+            "cash": "1000.00",
+            "fees_paid": "10.00",
+            "strategy": "xs_momentum",
+            "parameters": spec,
+        }
+
+    def test_the_spec_is_read_back_verbatim(self, tmp_path) -> None:
+        from apps.cli.drift import current_experiment, strategy_from
+
+        store = self._log(tmp_path, [self._row("2026-08-03", "1000000.00")])
+        rebuilt = strategy_from(current_experiment(store)[0])
+        assert rebuilt.lookback_bars == 60
+        assert rebuilt.skip_bars == 5
+        # The two that size the book. A rebuild taking the class defaults here
+        # would hold 11.25% positions against a 10% book and call the gap
+        # execution.
+        assert rebuilt.gross == Decimal("0.9")
+        assert rebuilt.spec.max_position == Decimal("0.10")
+
+    def test_a_spec_change_measures_the_newest_run(self, tmp_path) -> None:
+        """Refusing the whole log would have switched this metric off for good.
+
+        The cycles on disk predate `gross` and `max_position` being recorded,
+        so the first cycle after that fix puts a second spec in the log. If a
+        second spec meant "unmeasurable", the commit that made drift correct
+        would have made it permanently unavailable.
+        """
+        from apps.cli.drift import current_experiment
+
+        store = self._log(
+            tmp_path,
+            [
+                self._row("2026-08-03", "1000000.00", lookback_bars=60),
+                self._row("2026-08-04", "1001000.00", lookback_bars=120),
+                self._row("2026-08-05", "1002000.00", lookback_bars=120),
+            ],
+        )
+        spec, sessions, excluded = current_experiment(store)
+        assert spec["lookback_bars"] == 120
+        assert sessions == {date(2026, 8, 4), date(2026, 8, 5)}
+        assert excluded == 1
+
+    def test_one_unbroken_run_excludes_nothing(self, tmp_path) -> None:
+        from apps.cli.drift import current_experiment
+
+        store = self._log(
+            tmp_path,
+            [self._row("2026-08-03", "1000000.00"), self._row("2026-08-04", "1001000.00")],
+        )
+        _spec, sessions, excluded = current_experiment(store)
+        assert len(sessions) == 2
+        assert excluded == 0
+
+    def test_only_the_trailing_run_counts_even_if_the_spec_returns(self, tmp_path) -> None:
+        """A spec that comes back after a change does not rejoin the earlier
+        cycles to it: the sessions in between were a different book."""
+        from apps.cli.drift import current_experiment
+
+        store = self._log(
+            tmp_path,
+            [
+                self._row("2026-08-03", "1000000.00", lookback_bars=60),
+                self._row("2026-08-04", "1001000.00", lookback_bars=120),
+                self._row("2026-08-05", "1002000.00", lookback_bars=60),
+            ],
+        )
+        _spec, sessions, excluded = current_experiment(store)
+        assert sessions == {date(2026, 8, 5)}
+        assert excluded == 2
+
+    def test_a_log_with_no_spec_is_refused(self, tmp_path) -> None:
+        from apps.cli.drift import SpecMismatchError
+        from apps.cli.drift import current_experiment as recorded_spec
+
+        store = self._log(
+            tmp_path,
+            [{"at": "x", "session": "2026-08-03", "equity": "1000000.00"}],
+        )
+        with pytest.raises(SpecMismatchError, match="nothing to rebuild"):
+            recorded_spec(store)
+
+    def test_an_incomplete_spec_is_named_not_defaulted(self, tmp_path) -> None:
+        """Cycles predating the sizing fields ran under the uncapped weighting.
+
+        Rebuilding them at the defaults would compare a book that was
+        rejecting nearly every order against a model that never had the
+        problem, and report the difference as drift.
+        """
+        from apps.cli.drift import SpecMismatchError, current_experiment, strategy_from
+
+        row = self._row("2026-08-03", "1000000.00")
+        del row["parameters"]["gross"]
+        del row["parameters"]["max_position"]
+        store = self._log(tmp_path, [row])
+        with pytest.raises(SpecMismatchError, match="gross"):
+            strategy_from(current_experiment(store)[0])
+
+    def test_an_unknown_strategy_is_refused(self, tmp_path) -> None:
+        from apps.cli.drift import SpecMismatchError, current_experiment, strategy_from
+
+        row = self._row("2026-08-03", "1000000.00")
+        row["strategy"] = "something_else"
+        store = self._log(tmp_path, [row])
+        with pytest.raises(SpecMismatchError, match="no rebuild is defined"):
+            strategy_from(current_experiment(store)[0])
+
+
+class TestTheCurveReadFromTheLog:
+    def test_equity_is_read_as_a_number_per_session(self, tmp_path) -> None:
+        from apps.cli.drift import paper_curve
+
+        store = TestRebuildingTheStrategyFromTheLog._log(
+            tmp_path,
+            [
+                TestRebuildingTheStrategyFromTheLog._row("2026-08-03", "1000000.00"),
+                TestRebuildingTheStrategyFromTheLog._row("2026-08-04", "1002500.50"),
+            ],
+        )
+        assert paper_curve(store) == {
+            date(2026, 8, 3): 1_000_000.0,
+            date(2026, 8, 4): 1_002_500.50,
+        }
+
+    def test_a_malformed_row_is_skipped_not_guessed(self, tmp_path) -> None:
+        """One lost session costs a point of overlap; an invented one corrupts
+        every comparison after it."""
+        from apps.cli.drift import paper_curve
+
+        good = TestRebuildingTheStrategyFromTheLog._row("2026-08-03", "1000000.00")
+        bad = TestRebuildingTheStrategyFromTheLog._row("not-a-date", "1002500.00")
+        store = TestRebuildingTheStrategyFromTheLog._log(tmp_path, [good, bad])
+        assert list(paper_curve(store)) == [date(2026, 8, 3)]
+
+
+class TestMeasureDriftReportsWhyNot:
+    def test_an_empty_log_says_so(self, tmp_path) -> None:
+        from apps.cli.drift import measure_drift
+
+        found = measure_drift(PaperStateStore(tmp_path))
+        assert not found.measurable
+        assert "no paper cycles" in found.reason
+
+    def test_an_unmeasurable_report_carries_no_numbers(self, tmp_path) -> None:
+        """`measurable` is the field to read. A tracking error of zero on an
+        unmeasured report is not agreement -- nothing looked."""
+        from apps.cli.drift import measure_drift
+
+        found = measure_drift(PaperStateStore(tmp_path))
+        assert found.tracking_error == 0.0
+        assert found.reason
+
+
+class TestTheDriftEndpoint:
+    """Its own route because it runs a backtest, and cached on the log."""
+
+    @staticmethod
+    def _client(state_dir: Path):
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+
+        from apps.api.drift import build_drift_router, forget_drift
+
+        forget_drift()
+        app = FastAPI()
+        app.include_router(build_drift_router(state_dir))
+        return TestClient(app)
+
+    def test_an_empty_log_reports_why_not_a_zero(self, tmp_path) -> None:
+        """A tracking error of zero would read as the curves agreeing. They
+        were never compared."""
+        body = self._client(tmp_path).get("/paper/drift").json()
+        assert body["measurable"] is False
+        assert body["reason"]
+        assert body["tracking_error"] is None
+        assert body["sessions_required"] == MIN_SESSIONS
+
+    def test_the_result_is_cached_against_the_cycle_log(self, tmp_path, monkeypatch) -> None:
+        """The console must not pay for a backtest twice for one log."""
+        import apps.cli.drift as drift_module
+        from quant.math.metrics.drift import DriftReport
+
+        calls = {"n": 0}
+
+        def counted(*_args: object, **_kwargs: object) -> DriftReport:
+            calls["n"] += 1
+            return DriftReport(sessions=0, reason="stub")
+
+        monkeypatch.setattr(drift_module, "measure_drift", counted)
+        client = self._client(tmp_path)
+        client.get("/paper/drift")
+        client.get("/paper/drift")
+        assert calls["n"] == 1

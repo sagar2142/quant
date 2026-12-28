@@ -1,26 +1,21 @@
 /**
- * Ops console shell — MASTER_PLAN §12.6, §12.9.
+ * The console's frame — MASTER_PLAN §12.6, §12.9.
  *
- * **Four workspaces, not fourteen screens.** The previous shell listed every
- * module as its own nav entry, which put four permanently empty screens in
- * front of the operator: Overview, Positions, Blotter and Reconcile all read
- * the paper-trading state that was deliberately removed, so `/book` returns an
- * empty book, `/equity` an empty curve and `/reconciliation` `checked: false`.
- * A screen that is always blank is worse than one that is absent — it teaches
- * you to stop looking at screens.
+ * **Organised by the question being asked, not by the module that answers it:**
  *
- * What remains is organised by what you are doing rather than by which module
- * implements it:
+ *     Today           is everything all right, and what needs me
+ *     Markets         what are prices doing
+ *     Research        is there anything here worth trading
+ *     Paper account   how is the simulated portfolio doing
+ *     Live trading    place an order, see what the broker holds
+ *     System          did the machinery run, and is it ready
+ *     Guide           in what order does any of this get done
  *
- *     MARKET     watch      charts and watchlist
- *     RESEARCH   evaluate   security, screener, cross-section, factors, risk
- *     TRADE      act        the ticket and the venue's own book, together
- *     SYSTEM     verify     data coverage, gates, limits
+ * Paper and live are separate places on purpose. Simulated and real rupees on
+ * one screen is how one gets mistaken for the other.
  *
- * **The symbol and venue belong to the shell.** Every screen used to ask for
- * them separately, so moving between a chart, its analysis and a ticket meant
- * typing the same ticker three times and risking three different answers to
- * "which security am I looking at".
+ * **The symbol and exchange belong to the frame**, so a chart, its analysis
+ * and an order ticket are always about the same security.
  */
 
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -28,27 +23,35 @@ import { AccountPanel, useAccount } from "./components/Account";
 import type { AccountAction } from "./components/AccountMenu";
 import { AccountSettings, type SettingsSection } from "./components/AccountSettings";
 import { AuthPage } from "./components/AuthPage";
+import { Detached, useDetached, WindowsMenu } from "./components/Detached";
+import { Finder } from "./components/Finder";
 import { Logo } from "./components/Logo";
-import { CommandBar } from "./components/CommandBar";
-import {
-  Detached,
-  DeskBar,
-  useDetached,
-  type DetachedKind,
-} from "./components/Detached";
-import { Icon, type IconName } from "./components/Icon";
-import { ResearchDesk, type ResearchTab } from "./components/ResearchDesk";
-import { SystemPanel } from "./components/SystemPanel";
+import { PaperAccount } from "./components/PaperAccount";
+import { ResearchDesk } from "./components/ResearchDesk";
+import { Sidebar, WORKSPACES } from "./components/Sidebar";
+import { SystemDesk } from "./components/SystemDesk";
 import type { ContractTerms } from "./components/Ticket";
+import { Today } from "./components/Today";
+import { AccountStrip, Banners, TopBar } from "./components/TopBar";
 import { TradeDesk } from "./components/TradeDesk";
-import { Tutorial } from "./components/Tutorial";
-import { VitalsBar, type Vitals } from "./components/VitalsBar";
+import { Guide } from "./components/Guide";
 import { Workspace as ChartWorkspace } from "./components/Workspace";
-import { DEFAULT_LOCATION, readLocation, writeLocation, type Location } from "./location";
-import "./tokens.css";
-import "./shell.css";
-import "./layout.css";
-import "./terminal.css";
+import {
+  DEFAULT_LOCATION,
+  readLocation,
+  tabFor,
+  writeLocation,
+  type LiveTab,
+  type Location,
+  type PaperTab,
+  type ResearchTab,
+  type SystemTab,
+  type Workspace,
+} from "./location";
+import type { Overview } from "./overview";
+import { useTheme } from "./theme";
+import { useApi } from "./useApi";
+import { useVitals } from "./vitals";
 
 //: Marks that the guide has been shown, so it opens once and is a reference
 //: thereafter.
@@ -57,176 +60,155 @@ const SEEN_TUTORIAL = "neutron.tutorial.seen";
 //: Marks that the operator chose to work without an account.
 const SKIPPED_AUTH = "neutron.auth.skipped";
 
-type Workspace = "market" | "research" | "trade" | "system" | "tutorial";
-
-const WORKSPACES: {
-  id: Workspace;
-  label: string;
-  icon: IconName;
-  key: string;
-  hint: string;
-}[] = [
-  { id: "market", label: "Market", icon: "market", key: "1", hint: "Charts and watchlist" },
-  {
-    id: "research",
-    label: "Research",
-    icon: "research",
-    key: "2",
-    hint: "Evaluate a security or the universe",
-  },
-  { id: "trade", label: "Trade", icon: "trade", key: "3", hint: "Order entry and the venue book" },
-  {
-    id: "system",
-    label: "System",
-    icon: "system",
-    key: "4",
-    hint: "Data coverage, gates and limits",
-  },
-  { id: "tutorial", label: "Guide", icon: "guide", key: "5", hint: "How the research loop works" },
-];
-
-export interface Position {
-  instrumentId: string;
-  symbol: string;
-  quantity: number;
-  averagePrice: number;
-  lastPrice: number;
-  unrealisedPnl: number;
-  weightPct: number;
-  cluster: string;
+/** Storage that may refuse, as it does in some private windows. */
+function remembered(key: string): boolean {
+  try {
+    return window.localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
 }
 
-export interface Trade {
-  eventTime: string;
-  symbol: string;
-  side: "BUY" | "SELL";
-  quantity: number;
-  price: number;
-  costs: number;
-  state: string;
+function remember(key: string): void {
+  try {
+    window.localStorage.setItem(key, "1");
+  } catch {
+    /* Losing the preference is harmless; failing to render is not. */
+  }
 }
 
-export interface RiskRow {
-  name: string;
-  /**
-   * Null for limits checked per order, which a book at rest has no value for.
-   * Rendered as an em dash. This was previously hardcoded to 0, which reads as
-   * "measured, nothing used" — the opposite of what it meant.
-   */
-  observed: number | null;
-  threshold: number;
-  /** Null travels with a null observation: unmeasured is not passing. */
-  passed: boolean | null;
+/** Where to open: the address if there is one, the guide on a first visit. */
+function opening(): Location {
+  const there = readLocation();
+  if (window.location.hash || remembered(SEEN_TUTORIAL)) return there;
+  return { ...there, workspace: "guide" };
 }
 
-/** What the last reconciliation actually established, if it ran at all. */
-export interface ReconciliationStatus {
-  checked: boolean;
-  halted: boolean;
-  haltReason: string;
-  cycles: number;
-}
+export function App() {
+  const initial = useMemo(opening, []);
+  const theme = useTheme();
+  const { vitals, stop } = useVitals();
+  const overview = useApi<Overview>("/overview", 60_000);
 
-export interface Break {
-  instrumentId: string;
-  kind: string;
-  internal: number;
-  broker: number;
-}
-
-export interface ConsoleState {
-  vitals: Vitals;
-  /**
-   * Equity at the close of each completed cycle, oldest first. Empty until a
-   * broker is connected — the paper source that used to fill it was removed,
-   * and inventing a curve to make the screen look alive is exactly the failure
-   * the rest of this system exists to avoid.
-   */
-  equity: number[];
-  positions: Position[];
-  trades: Trade[];
-  risk: RiskRow[];
-  breaks: Break[];
-  reconciliation: ReconciliationStatus;
-  environment: "dev" | "paper" | "live";
-  gitSha: string;
-  latencyMs: number;
-}
-
-export function App({
-  state,
-  onKill,
-}: {
-  state: ConsoleState;
-  onKill: (reason: string) => void;
-}) {
-  // First visit opens the guide. What a new operator lacks is not button
-  // locations but the order of operations, and someone who starts at the
-  // backtester reads a rising curve as a discovery rather than as the first of
-  // twelve questions.
-  //: Read once from the URL. A refresh, a bookmark and a back button all
-  //: arrive the same way, so the console reconstructs itself from the address
-  //: rather than resetting to a default nobody asked for.
-  const initial = useMemo<Location>(() => readLocation(), []);
-
-  const [workspace, setWorkspace] = useState<Workspace>(() => {
-    if (window.location.hash) return initial.workspace;
-    try {
-      return window.localStorage.getItem(SEEN_TUTORIAL) ? "market" : "tutorial";
-    } catch {
-      // Private browsing and some hardened configurations throw on access.
-      // Losing the preference is harmless; failing to render is not.
-      return "market";
-    }
+  const [workspace, setWorkspace] = useState<Workspace>(initial.workspace);
+  //: Each workspace keeps its own tab, so leaving Research and coming back
+  //: returns to the tab that was open.
+  const [tabs, setTabs] = useState<Partial<Record<Workspace, string>>>({
+    [initial.workspace]: initial.tab,
   });
-  const [tab, setTab] = useState<ResearchTab>(initial.tab as ResearchTab);
-
-  useEffect(() => {
-    if (workspace !== "tutorial") return;
-    try {
-      window.localStorage.setItem(SEEN_TUTORIAL, "1");
-    } catch {
-      /* see above */
-    }
-  }, [workspace]);
-
-  //: Symbol, venue and contract live here so every workspace is looking at the
-  //: same security. Held in the shell rather than per screen, because the
-  //: alternative is a chart on one name and a ticket on another with nothing
-  //: on screen saying so.
   const [symbol, setSymbol] = useState(initial.symbol);
   const [venue, setVenue] = useState(initial.venue);
   const [contract, setContract] = useState<ContractTerms | null>(null);
+  const tab = tabFor(workspace, tabs[workspace]);
 
-  //: Whole features living in their own OS windows. Several of the same
-  //: feature are allowed on purpose — three Security windows on three symbols
-  //: is the layout a multi-monitor desk actually wants.
   const detached = useDetached();
 
-  //: Who is signed in, and which account surface is showing. `null` means the
-  //: console itself; the auth and settings pages take over the whole window
-  //: because neither belongs in a dropdown.
   const {
     status: accountStatus,
     resolved: accountResolved,
     refresh: refreshAccount,
     signOut,
   } = useAccount();
-  const [accountView, setAccountView] = useState<"none" | "auth" | "settings">(initial.account);
-  const [settingsSection, setSettingsSection] = useState<SettingsSection>(
-    initial.section as SettingsSection,
+  const [accountView, setAccountView] = useState(initial.account);
+  const [settingsSection, setSettingsSection] = useState(initial.section as SettingsSection);
+  //: Once the operator has chosen to work without an account, the sign-in page
+  //: does not come back by itself.
+  const [skippedAuth, setSkippedAuth] = useState(() => remembered(SKIPPED_AUTH));
+  //: Once the console has been shown it stays shown. The account database can
+  //: answer late, and swapping a working screen for a sign-in page seconds
+  //: after it opened reads as the app having crashed.
+  const [opened, setOpened] = useState(false);
+
+  const pickTab = useCallback((next: string) => {
+    setTabs((current) => ({ ...current, [workspace]: next }));
+  }, [workspace]);
+
+  /** Follow a link such as "system/evening". */
+  const go = useCallback((link: string) => {
+    const there = readLocation(`#/${link}`);
+    setWorkspace(there.workspace);
+    if (there.tab) setTabs((current) => ({ ...current, [there.workspace]: there.tab }));
+  }, []);
+
+  const pickSymbol = useCallback((next: string) => {
+    setSymbol(next);
+    // A new name is not the old contract. Leaving it set would aim the ticket
+    // at an option on a security you are no longer looking at.
+    setContract(null);
+  }, []);
+
+  const study = useCallback(
+    (picked: string) => {
+      pickSymbol(picked);
+      go("research/security");
+    },
+    [go, pickSymbol],
   );
-  //: Set once the operator has chosen to work without an account, so the auth
-  //: page does not reappear on every status refresh.
-  const [skippedAuth, setSkippedAuth] = useState(() => {
-    // Remembered, so "continue without an account" is answered once rather
-    // than on every reload.
-    try {
-      return window.localStorage.getItem(SKIPPED_AUTH) === "1";
-    } catch {
-      return false;
-    }
-  });
+
+  const trade = useCallback(
+    (picked: string, terms: ContractTerms | null = null) => {
+      setSymbol(picked);
+      setContract(terms);
+      go("live/desk");
+    },
+    [go],
+  );
+
+  useEffect(() => {
+    if (workspace === "guide") remember(SEEN_TUTORIAL);
+  }, [workspace]);
+
+  // A digit per workspace. The mouse is optional (§12.8).
+  useEffect(() => {
+    const press = (event: KeyboardEvent) => {
+      const on = event.target;
+      if (on instanceof HTMLElement && on.closest("input, textarea, select")) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      const match = WORKSPACES[Number(event.key) - 1];
+      if (match) setWorkspace(match.id);
+    };
+    window.addEventListener("keydown", press);
+    return () => window.removeEventListener("keydown", press);
+  }, []);
+
+  //: Keep the address in step with the console. `replaceState` rather than a
+  //: hash assignment, so moving around does not fill the back button with a
+  //: dozen entries nobody wants to walk through.
+  useEffect(() => {
+    const next = writeLocation({
+      workspace,
+      tab,
+      symbol,
+      venue,
+      account: accountView,
+      section: settingsSection,
+    });
+    if (next !== window.location.hash) window.history.replaceState(null, "", next);
+  }, [workspace, tab, symbol, venue, accountView, settingsSection]);
+
+  //: And the other direction, for a pasted link.
+  useEffect(() => {
+    const onHashChange = () => {
+      const there = readLocation();
+      setWorkspace(there.workspace);
+      setTabs((current) => ({ ...current, [there.workspace]: there.tab }));
+      setSymbol(there.symbol);
+      setVenue(there.venue);
+      setAccountView(there.account);
+      setSettingsSection(there.section as SettingsSection);
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  //: The preferred exchange arrives from the signed-in account. An address
+  //: that names one is an instruction, and a saved default must not overrule
+  //: the thing the operator just opened.
+  useEffect(() => {
+    if (initial.venue !== DEFAULT_LOCATION.venue) return;
+    const preferred = accountStatus?.account?.settings.default_venue;
+    if (preferred === "NSE" || preferred === "BSE") setVenue(preferred);
+  }, [accountStatus, initial.venue]);
 
   const onAccountAction = useCallback(
     (action: AccountAction) => {
@@ -238,112 +220,36 @@ export function App({
         setAccountView("auth");
         return;
       }
-      const section: SettingsSection =
-        action === "broker" ? "broker" : action === "preferences" ? "preferences" : "profile";
-      setSettingsSection(section);
+      setSettingsSection(
+        action === "broker" ? "broker" : action === "preferences" ? "preferences" : "profile",
+      );
       setAccountView("settings");
     },
     [signOut],
   );
 
-  //: Preferences arrive from the signed-in account. Applied rather than
-  //: merged into component defaults, so signing in on a second machine gives
-  //: the same console rather than a different one that happens to look alike.
-  const applySettings = useCallback(
-    (settings: Record<string, unknown>) => {
-      // The URL wins. A link that names a venue is an instruction; a saved
-      // preference is a default, and a default must not overrule the thing
-      // the operator just opened.
-      if (initial.venue !== DEFAULT_LOCATION.venue) return;
-      const preferred = settings.default_venue;
-      if (preferred === "NSE" || preferred === "BSE") setVenue(preferred);
-    },
-    [initial.venue],
-  );
-
+  const waiting = !opened && !skippedAuth && !accountResolved && accountView !== "auth";
+  const signInFirst =
+    accountView === "auth" ||
+    (!opened &&
+      !skippedAuth &&
+      accountStatus !== null &&
+      accountStatus.accounts_available &&
+      !accountStatus.signed_in);
+  const showing = !waiting && !signInFirst && accountView === "none";
   useEffect(() => {
-    if (accountStatus?.account) applySettings(accountStatus.account.settings);
-  }, [accountStatus, applySettings]);
+    if (showing) setOpened(true);
+  }, [showing]);
 
-  const pickSymbol = useCallback((next: string) => {
-    setSymbol(next);
-    // A new name is not the old contract. Leaving it set would aim the ticket
-    // at an option on a security you are no longer looking at.
-    setContract(null);
-  }, []);
-
-  // Keyboard-first: a digit per workspace. The mouse is optional (§12.8).
-  const handleKey = useCallback((event: KeyboardEvent) => {
-    if (event.target instanceof HTMLInputElement) return;
-    if (event.ctrlKey || event.metaKey || event.altKey) return;
-    const match = WORKSPACES.find((w) => w.key === event.key);
-    if (match) setWorkspace(match.id);
-  }, []);
-
-  useEffect(() => {
-    window.addEventListener("keydown", handleKey);
-    return () => window.removeEventListener("keydown", handleKey);
-  }, [handleKey]);
-
-  //: Keep the address in step with the console. `replaceState` rather than a
-  //: hash assignment, so moving between workspaces does not fill the back
-  //: button with a dozen entries nobody wants to walk through.
-  useEffect(() => {
-    const next = writeLocation({
-      workspace,
-      tab,
-      symbol,
-      venue,
-      account: accountView,
-      section: settingsSection,
-    });
-    if (next !== window.location.hash) {
-      window.history.replaceState(null, "", next);
-    }
-  }, [workspace, tab, symbol, venue, accountView, settingsSection]);
-
-  //: And the other direction, for the back button and a pasted link.
-  useEffect(() => {
-    const onHashChange = () => {
-      const there = readLocation();
-      setWorkspace(there.workspace);
-      setTab(there.tab as ResearchTab);
-      setSymbol(there.symbol);
-      setVenue(there.venue);
-      setAccountView(there.account);
-      setSettingsSection(there.section as SettingsSection);
-    };
-    window.addEventListener("hashchange", onHashChange);
-    return () => window.removeEventListener("hashchange", onHashChange);
-  }, []);
-
-  //: Until the status comes back there is no honest screen to show. Rendering
-  //: the console and replacing it a moment later is the worst of the options:
-  //: it shows a workspace the operator may not be entitled to, and the swap
-  //: reads as the app having crashed and recovered. A cold Atlas connection
-  //: takes seconds, so this is not a hypothetical frame.
-  if (!accountResolved && accountView !== "auth") {
+  if (waiting) {
     return (
       <div className="authpage">
-        <div className="auth-card auth-loading">
-          <Logo size={38} />
-          <p className="muted">Checking your session…</p>
-        </div>
+        <Logo size={38} title="Neutron" />
       </div>
     );
   }
 
-  //: Shown before the console on a fresh install, and whenever the operator
-  //: asks for it. Not a lock — the page says so itself — but the right first
-  //: screen when no account exists yet.
-  const needsAuth =
-    accountView === "auth" ||
-    (!skippedAuth &&
-      accountStatus !== null &&
-      accountStatus.accounts_available &&
-      !accountStatus.signed_in);
-
-  if (needsAuth) {
+  if (signInFirst) {
     return (
       <AuthPage
         userCount={accountStatus?.user_count ?? 0}
@@ -356,11 +262,7 @@ export function App({
         }}
         onSkip={() => {
           setSkippedAuth(true);
-          try {
-            window.localStorage.setItem(SKIPPED_AUTH, "1");
-          } catch {
-            /* the choice is a convenience; failing to render is not */
-          }
+          remember(SKIPPED_AUTH);
           setAccountView("none");
         }}
       />
@@ -379,78 +281,73 @@ export function App({
     );
   }
 
+  const notices = overview.data?.notices ?? [];
+  const attention = {
+    count: notices.filter((notice) => notice.level !== "decide").length,
+    urgent: notices.some((notice) => notice.level === "urgent"),
+  };
+
   return (
     <div className="shell">
-      <CommandBar symbol={symbol} venue={venue} onSymbol={pickSymbol} onVenue={setVenue}>
-        <VitalsBar vitals={state.vitals} onKill={onKill} />
-      </CommandBar>
+      <Sidebar active={workspace} onPick={setWorkspace} vitals={vitals} attention={attention}>
+        <AccountPanel status={accountStatus} onAction={onAccountAction} />
+      </Sidebar>
 
-      <div className="shell-body">
-        <nav className="rail" aria-label="Workspaces">
-          {WORKSPACES.map((item) => (
-            <div key={item.id} className="rail-slot">
-              <button
-                type="button"
-                className={workspace === item.id ? "rail-item on" : "rail-item"}
-                onClick={() => setWorkspace(item.id)}
-                title={`${item.hint}  (${item.key})`}
-                aria-current={workspace === item.id ? "page" : undefined}
-              >
-                <span className="rail-icon">
-                  <Icon name={item.icon} size={1.15} />
-                </span>
-                <span className="rail-label">{item.label}</span>
-              </button>
-              {item.id !== "tutorial" && (
-                <button
-                  type="button"
-                  className="rail-detach"
-                  onClick={() => detached.open(item.id as DetachedKind, symbol, venue)}
-                  title={`Open ${item.label} in a new window — as many as you like`}
-                  aria-label={`Open ${item.label} in a new window`}
-                >
-                  <Icon name="popout" />
-                </button>
-              )}
-            </div>
-          ))}
-          <AccountPanel status={accountStatus} onAction={onAccountAction} />
-        </nav>
-
-        <main className="stage">
-          <DeskBar state={detached} symbol={symbol} venue={venue} />
-
-          {workspace === "market" && (
-            <ChartWorkspace
-              onTrade={(picked) => {
-                pickSymbol(picked);
-                setWorkspace("trade");
+      <div className="shell-main">
+        <Banners
+          vitals={vitals}
+          onStop={stop}
+          onShowLimits={() => go("system/limits")}
+        />
+        <TopBar
+          title={WORKSPACES.find((entry) => entry.id === workspace)?.label ?? ""}
+          vitals={vitals}
+          theme={theme}
+          onStop={stop}
+          finder={
+            <Finder
+              symbol={symbol}
+              venue={venue}
+              onVenue={setVenue}
+              onSymbol={(picked) => {
+                // On a page with no security of its own, choosing one is a
+                // request to look at it, not a setting for later.
+                if (workspace === "research" && tab !== "crosssection" && tab !== "security")
+                  study(picked);
+                else if (workspace === "research" || workspace === "live") pickSymbol(picked);
+                else study(picked);
               }}
             />
-          )}
+          }
+          windows={<WindowsMenu state={detached} symbol={symbol} venue={venue} />}
+        />
+        <AccountStrip vitals={vitals} />
+
+        <main className="stage">
+          {workspace === "today" && <Today overview={overview} onGo={go} />}
+
+          {workspace === "markets" && <ChartWorkspace onTrade={trade} />}
 
           {workspace === "research" && (
             <ResearchDesk
-              tab={tab}
-              onTab={setTab}
+              tab={tab as ResearchTab}
+              onTab={pickTab}
               symbol={symbol}
               venue={venue}
               onSymbol={pickSymbol}
-              onVenue={setVenue}
-              onTrade={(picked) => {
-                pickSymbol(picked);
-                setWorkspace("trade");
-              }}
-              onTradeContract={(picked, terms) => {
-                setSymbol(picked);
-                setContract(terms);
-                setWorkspace("trade");
-              }}
+              onTrade={trade}
+              onTradeContract={trade}
             />
           )}
 
-          {workspace === "trade" && (
+          {workspace === "paper" && (
+            <PaperAccount tab={tab as PaperTab} onTab={pickTab} onSecurity={study} />
+          )}
+
+          {workspace === "live" && (
             <TradeDesk
+              tab={tab as LiveTab}
+              onTab={pickTab}
               symbol={symbol}
               onSymbolChange={pickSymbol}
               contract={contract}
@@ -458,22 +355,13 @@ export function App({
             />
           )}
 
-          {workspace === "system" && <SystemPanel />}
-
-          {workspace === "tutorial" && (
-            <div className="guide">
-              <Tutorial onDismiss={() => setWorkspace("market")} />
-            </div>
+          {workspace === "system" && (
+            <SystemDesk tab={tab as SystemTab} onTab={pickTab} vitals={vitals} />
           )}
+
+          {workspace === "guide" && <Guide />}
         </main>
       </div>
-
-      <footer className="statusbar">
-        <span className="mono">{venue}</span>
-        <span className="muted">{symbol || "No security"}</span>
-        <span className="muted">{WORKSPACES.find((w) => w.id === workspace)?.hint ?? ""}</span>
-        <span className="status-right muted">⌃K Search · 1–5 Workspaces · ⧉ Detach</span>
-      </footer>
 
       <Detached state={detached} />
     </div>
