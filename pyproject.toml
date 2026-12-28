@@ -180,6 +180,9 @@ disallow_untyped_defs = false
 # ─────────────────────────────────────────────────────────────────────────────
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Tests share helpers by importing `tests.*`. `python -m pytest` puts the repo
+# root on the path by itself; the bare `pytest` that GitHub runs does not.
+pythonpath = ["."]
 addopts = "-q --strict-markers --strict-config"
 markers = [
     "slow: takes more than a second",
