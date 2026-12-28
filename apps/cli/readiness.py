@@ -300,9 +300,13 @@ def run(argv: list[str] | None = None) -> int:
     print("NEUTRON live-readiness checklist (PDF §40)\n")
     print("── machine-verified " + "─" * 52)
 
-    checks = machine_checks() if not args.skip_slow else []
     if args.skip_slow:
         print("  (skipped)")
+    else:
+        # Said before it starts: minutes of silence reads as a hang.
+        print("  Running the whole test suite, which takes minutes.", flush=True)
+        print("  --skip-slow leaves it out.\n", flush=True)
+    checks = machine_checks() if not args.skip_slow else []
     for check in checks:
         print(check.format())
 
