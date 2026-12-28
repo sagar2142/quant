@@ -303,10 +303,10 @@ input.symbol-input {
   grid-area: change;
   text-align: right;
 }
-.watch-change.up {
+.watch-change.text-profit {
   color: var(--profit);
 }
-.watch-change.down {
+.watch-change.text-loss {
   color: var(--loss);
 }
 .watch-remove {

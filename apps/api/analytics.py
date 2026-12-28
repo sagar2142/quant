@@ -127,11 +127,11 @@ def _register_watchlist(router: APIRouter) -> None:
     ) -> list[dict[str, object]]:
         """Last close and session change for a handful of names.
 
-        From the panel, not from a vendor. `/quotes` fetches live delayed
-        prices and is the right thing mid-session; this is the close-to-close
-        move, which is what the charts on the same screen are drawing. Mixing
-        the two in one row would put a live price next to a change computed
-        from closes and invite the reader to subtract them.
+        From the panel, not from a vendor. `/live/prices` is the right thing
+        mid-session; this is the close-to-close move, which is what the charts
+        on the same screen are drawing. A row is all one or all the other: a
+        live price next to a change computed from closes invites the reader to
+        subtract them.
 
         Unknown symbols are omitted rather than returned as zeros: a watchlist
         row reading 0.00 is indistinguishable from a stock that fell to nothing.

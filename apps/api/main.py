@@ -45,6 +45,7 @@ from apps.api.kill_switch import (
 )
 from apps.api.lab import build_lab_router
 from apps.api.lifespan import lifespan_for
+from apps.api.live_prices import build_live_prices_router
 from apps.api.market_phase import market_phase
 from apps.api.operations import build_operations_router
 from apps.api.options import build_options_router
@@ -273,6 +274,7 @@ def create_app(
     # must not carry seconds of work every second (35).
     app.include_router(build_drift_router(DEFAULT_STATE_DIR))
     app.include_router(build_paper_books_router(DEFAULT_STATE_DIR))
+    app.include_router(build_live_prices_router())
     # The fast research loop: score a signal without backtesting it.
     app.include_router(build_research_router())
     app.include_router(build_questions_router())

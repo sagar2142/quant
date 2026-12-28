@@ -23,7 +23,8 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { formatDay } from "../format";
+import { formatDay, formatPrice } from "../format";
+import { useLivePrices } from "../livePrices";
 import { cssColour, useThemeTick } from "../theme";
 
 interface OhlcPayload {
@@ -223,7 +224,12 @@ export function Chart({
   //: Visible slice, as indices into the full series. Zoom narrows it, pan
   //: slides it. Held here rather than derived so the view survives a redraw.
   const [view, setView] = useState<{ from: number; to: number }>({ from: 0, to: 0 });
-  const [quote, setQuote] = useState<{ price: number; age: number } | null>(null);
+  //: The last candle is the last *close*, which mid-session is hours old. This
+  //: is never mixed into the candles: everything drawn carries a receive_time
+  //: and this does not, so joining them would break the point-in-time
+  //: discipline the research rests on (§3).
+  const now = useLivePrices(live && symbol ? [symbol] : []);
+  const quote = now.prices[symbol];
   const themeTick = useThemeTick();
   const dragRef = useRef<{ x: number; from: number; to: number } | null>(null);
   //: Whose candles are on screen.
@@ -281,33 +287,6 @@ export function Chart({
       cancelled = true;
     };
   }, [symbol, sessions, venue, interval]);
-
-  //: The last candle is the last *close*, which mid-session is hours old. The
-  //: vendor price is delayed too, and its own age is shown rather than implied:
-  //: a delayed quote presented as live is worse than no quote. It is never
-  //: mixed into the candles — everything drawn above carries a receive_time and
-  //: this does not, so joining them would break the point-in-time discipline
-  //: the research rests on (§3).
-  useEffect(() => {
-    if (!live || !symbol) return;
-    let cancelled = false;
-    const poll = () => {
-      fetch(`/api/quotes?symbols=${encodeURIComponent(symbol)}`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((payload) => {
-          if (cancelled || !payload) return;
-          const row = payload.quotes?.[symbol];
-          setQuote(row ? { price: Number(row.price), age: Number(row.age_seconds) } : null);
-        })
-        .catch(() => !cancelled && setQuote(null));
-    };
-    poll();
-    const timer = setInterval(poll, 30_000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [live, symbol]);
 
   const averages = useMemo(
     () => overlays.map((window) => sma(candles, window)),
@@ -613,9 +592,9 @@ export function Chart({
         <span className="chart-symbol">{symbol || "—"}</span>
         <span>{venue}</span>
         {quote && (
-          <span className="chart-live" title="Delayed vendor quote, never mixed into the candles">
-            LTP <b>{quote.price.toFixed(2)}</b>
-            <em>{quote.age < 90 ? `${Math.round(quote.age)}s` : `${Math.round(quote.age / 60)}m`} old</em>
+          <span className="chart-live" title="The last trade. Not part of the candles.">
+            LTP <b>{formatPrice(quote.price)}</b>
+            <em>{now.label}</em>
           </span>
         )}
         {active ? (
