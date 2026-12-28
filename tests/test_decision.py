@@ -20,6 +20,7 @@ from apps.api.marks import _tail
 from apps.api.questions import Question, QuestionsResponse
 from apps.cli import resolve
 from apps.cli.paper_cycle import run_cycle_for
+from apps.cli.questions_fourth import FOURTH_ROUND
 from core.clock import UTC
 from core.instruments import InstrumentId
 from engine.accounting import Portfolio
@@ -198,6 +199,13 @@ class TestWhatStandsBesideIt:
         found = ask(client, "S27")["evidence"]
         assert found["state"] == state
         assert says in found["detail"]
+
+    def test_the_question_asked_about_this_algorithm_is_its_own(self, client, monkeypatch) -> None:
+        (asked,) = FOURTH_ROUND
+        self._register(monkeypatch, (asked.statement, "REJECTED"))
+        found = ask(client, "S27")["evidence"]
+        assert found["state"] == "unproven"
+        assert "rejected" in found["detail"]
 
     def test_the_orders_carry_the_same_proof(self, client, monkeypatch) -> None:
         self._register(monkeypatch)

@@ -39,6 +39,8 @@ import polars as pl
 
 from apps.cli.backtest import load_panel
 from apps.cli.factor import ROUND_TRIP_COST
+from apps.cli.questions_fourth import ALGORITHM_QUESTION
+from apps.cli.ranking import run_ranking_study
 from apps.cli.resolve_studies import (
     CADENCE_WINDOWS,
     HORIZON_KEYS,
@@ -47,6 +49,7 @@ from apps.cli.resolve_studies import (
     run_cadence_study,
     run_sizing_study,
     run_study,
+    threshold,
 )
 from core.config import settings
 from data.store.bars import NoDataError
@@ -123,10 +126,14 @@ TESTED_BY: dict[str, Factor | None] = {
     "Prices keep drifting in the direction": Factor.EARNINGS_SURPRISE,
     "A rise in the share of volume taken": Factor.DELIVERY_SHIFT,
     "Holding less of a momentum book": None,  # sizing, not selection
+    ALGORITHM_QUESTION: None,  # a list chosen again every session
 }
 
 #: The question about how much to hold, and the window it committed to.
 SIZING_BY: dict[str, str] = {"Holding less of a momentum book": "dev"}
+
+#: The evening algorithm's own ranking, on the list as it stood each session.
+RANKING_BY: frozenset[str] = frozenset({ALGORITHM_QUESTION})
 
 
 #: The momentum configuration both cadence questions were registered about:
@@ -146,15 +153,6 @@ def committed_horizon(criteria: dict[str, object]) -> int:
         if key in criteria:
             return horizon
     return 21
-
-
-def threshold(criteria: dict[str, object], key: str, fallback: float) -> float:
-    """Numeric bound from a criterion written as text, e.g. `">= 0.02"`."""
-    raw = str(criteria.get(key, "")).replace(">=", "").replace("<", "").strip()
-    try:
-        return float(raw)
-    except ValueError:
-        return fallback
 
 
 def judge(  # noqa: PLR0913, PLR0917 - a hypothesis, its criteria, and the data to test it
@@ -243,6 +241,9 @@ def resolve_one(
         return None
     if factor is not None:
         return judge(unlocked(history), factor, success, kill, args.min_adv, args.sessions)
+
+    if statement.startswith(tuple(RANKING_BY)):
+        return run_ranking_study(unlocked(history), success, kill)
 
     sizing = next((v for k, v in SIZING_BY.items() if statement.startswith(k)), None)
     if sizing is not None:

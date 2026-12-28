@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 from apps.api.questions import QuestionsResponse, questions
+from apps.cli.questions_fourth import ALGORITHM_QUESTION
 from apps.cli.resolve import factor_for
 from quant.research.factors import Factor
 
@@ -68,7 +69,8 @@ def evidence() -> Evidence:
     own = [
         question.status
         for question in register.questions
-        if factor_for(question.statement)[0] in OWN_RANKING
+        if question.statement.startswith(ALGORITHM_QUESTION)
+        or factor_for(question.statement)[0] in OWN_RANKING
     ]
     if "CONFIRMED" in own:
         return Evidence(
