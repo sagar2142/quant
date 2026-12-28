@@ -15,6 +15,15 @@ a liquid name is not a crash. That narrowness is the point — the failure this
 guards against is silently rewriting a real price move, which would be worse
 than the contamination it removes.
 
+**The opening price settles most of it.** NSE accepts no opening order more than
+a fifth away from the last close, so a share that opens further below it has
+been re-based by a split, a bonus or a demerger; nobody lost that money. Judged
+on closing prices alone, a split is missed whenever the share also moved two
+percent that day, which most do: between 2019 and June 2025 that found 102 of
+557, and left IRCTC, Tata Steel and Bajaj Finserv each falling by more than
+three quarters in a day. The close is used only where there is no opening price
+to go by, or the share had not traded in the session before.
+
 **This is for research, never for the ledger.** The backtester applies real
 corporate actions to *positions* from the real action book (§9); nothing here
 touches that path. Factor construction needs a comparable price series, which
@@ -66,6 +75,36 @@ COMMON_RATIOS: tuple[float, ...] = (
 #: loose enough to absorb the day's genuine price move on top of the split.
 RATIO_TOLERANCE = 0.02
 
+#: A fall at the open beyond this is a re-basing. One point over the exchange's
+#: 20%, for rounding to the tick.
+OPENING_LIMIT = 0.21
+
+#: Below this price one tick is a large part of the limit, and a fall at the
+#: open proves nothing.
+MIN_LIMIT_PRICE = 5.0
+
+#: Ratios looked for at the open. Longer than the list above because the
+#: evidence is better: 1:3 and 1:2 bonuses are common and too small to be told
+#: from a bad day by the close.
+OPENING_RATIOS: tuple[float, ...] = (
+    0.1,
+    0.125,
+    1 / 6,
+    0.2,
+    0.25,
+    1 / 3,
+    0.4,
+    0.5,
+    0.6,
+    2 / 3,
+    0.75,
+)
+
+#: How near the open must be to a ratio to be read as it, which leaves the rest
+#: of the overnight move in the series. Further off it is a demerger or a mix,
+#: and the whole move is taken out.
+OPENING_TOLERANCE = 0.05
+
 
 def _matched_ratios(
     step: npt.NDArray[np.float64], same_name: npt.NDArray[np.bool_]
@@ -101,6 +140,42 @@ def _matched_ratios(
     return factors
 
 
+def _judged_at_the_open(
+    ordered: pl.DataFrame,
+    same_name: npt.NDArray[np.bool_],
+    from_close: npt.NDArray[np.float64],
+) -> npt.NDArray[np.float64]:
+    """Replace the close's verdict wherever the opening price gives a better one.
+
+    Falls only. No limit is broken by a share that opens far above its last
+    close after a special session the panel does not hold, and a reverse split
+    is rare enough to leave to the close.
+    """
+    if "open" not in ordered.columns:
+        return from_close
+    frame = ordered.select(
+        pl.col("close").shift(1).alias("before"),
+        (pl.col("open") / pl.col("close").shift(1)).alias("gap"),
+        pl.col("event_time").rank("dense").cast(pl.Int64).diff().alias("wait"),
+    )
+    before, gap = frame["before"].to_numpy(), frame["gap"].to_numpy()
+    with np.errstate(invalid="ignore"):
+        # The session before, not the row before: a share returning after weeks
+        # away may open anywhere.
+        known = same_name & (frame["wait"].to_numpy() == 1) & (gap > 0)
+        fell = known & (gap < 1 - OPENING_LIMIT)
+        rebased = np.flatnonzero(fell & (before >= MIN_LIMIT_PRICE))
+        ordinary = known & ~fell & (gap <= 1 + OPENING_LIMIT)
+
+    factors: npt.NDArray[np.float64] = np.where(ordinary, 1.0, from_close)
+    ratios = np.asarray(OPENING_RATIOS)
+    distance = np.abs(gap[rebased][:, None] / ratios - 1)
+    nearest = distance.argmin(axis=1)
+    close_enough = distance[np.arange(rebased.size), nearest] <= OPENING_TOLERANCE
+    factors[rebased] = np.where(close_enough, ratios[nearest], gap[rebased])
+    return factors
+
+
 def inferred_split_factors(panel: pl.DataFrame, already_sorted: bool = False) -> pl.DataFrame:
     """Cumulative price adjustment per row, from inferred splits.
 
@@ -130,7 +205,8 @@ def inferred_split_factors(panel: pl.DataFrame, already_sorted: bool = False) ->
     symbols = ordered["symbol"].to_numpy()
     same_name = np.r_[False, symbols[1:] == symbols[:-1]]
 
-    framed = ordered.with_columns(pl.Series("_f", _matched_ratios(step, same_name)))
+    factors = _judged_at_the_open(ordered, same_name, _matched_ratios(step, same_name))
+    framed = ordered.with_columns(pl.Series("_f", factors))
 
     # A price is scaled by every split that happened *after* it. The reverse
     # cumulative product gives the product from each row to the end of the

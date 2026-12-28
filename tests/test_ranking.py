@@ -161,11 +161,11 @@ class TestTheRankingIsTheAlgorithms:
 class TestWhatHappenedNext:
     def test_a_share_that_disappears_keeps_its_last_price(self) -> None:
         """Dropping it would leave out how some of the worst choices ended."""
-        going = dict.fromkeys(range(12), 100.0) | {12: 60.0}
+        going = dict.fromkeys(range(12), 100.0) | {12: 85.0}
         history = frame(bars("GONE", going), bars("STAYS", dict.fromkeys(range(20), 100.0)))
         scored = score_ranking(history, everyone(history), SHORT, (5,))
         gone = scored.filter(pl.col("symbol") == "GONE").sort("event_time")
-        assert gone["fwd_5"].to_list()[-3:] == pytest.approx([-0.4, -0.4, 0.0])
+        assert gone["fwd_5"].to_list()[-3:] == pytest.approx([-0.15, -0.15, 0.0])
         assert gone["vanished"].to_list()[-3:] == [False, True, True]
         assert gone["next_day"].to_list()[-1] == 0.0
 
