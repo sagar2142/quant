@@ -1,6 +1,6 @@
 """Resolve pre-registered hypotheses against their own criteria — §5.1, §5.5.
 
-    python -m apps.cli.resolve --dry-run
+    python -m apps.cli.resolve
     python -m apps.cli.resolve --commit
 
 **A hypothesis is closed by the criteria it was registered with, not by

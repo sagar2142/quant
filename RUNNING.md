@@ -144,6 +144,7 @@ python -m apps.cli.factor --all --sessions 1000
 python -m apps.cli.backtest --strategy momentum --top 30
 python -m apps.cli.backtest --strategy momentum --cost-multiple 3
 
+python -m apps.cli.ranking                            # the evening algorithm's own ranking
 python -m apps.cli.validate --top 30                  # the twelve-check gauntlet
 python -m apps.cli.terminal RELIANCE TCS INFY         # analytics without a browser
 ```
@@ -153,12 +154,17 @@ The register, which is what keeps the trial count honest:
 ```powershell
 python -m apps.cli.preregister --list
 python -m apps.cli.preregister --register
-python -m apps.cli.resolve --dry-run
+python -m apps.cli.resolve
 python -m apps.cli.resolve --commit
 ```
 
-Run `--dry-run` before `--commit`. Committing writes verdicts against the
+Run it without `--commit` first. Committing writes verdicts against the
 criteria registered beforehand, and that is the whole point of registering them.
+
+`backtest` and `validate` choose their shares once, from the newest session they
+may see, and trade that list from the start. That favours anything that buys past
+winners, because the list already contains the shares that later became popular.
+`ranking` chooses the list again every session, as the evening run does.
 
 ---
 
