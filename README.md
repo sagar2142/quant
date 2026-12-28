@@ -182,12 +182,23 @@ appear to do nothing.
 | Screen | Answers |
 |---|---|
 | Today | Is everything all right, and what needs you |
-| Markets | Charts and a watchlist |
-| Research | One security in depth, screener, pairs, sectors, registered questions, factors, backtests, risk model |
-| Paper account | What the simulated books hold, traded, owe in tax, and how far they are from their backtest |
+| Markets | Charts and a watchlist, with live prices while the exchange is open |
+| Research | One security in depth, what the algorithm would do with it and why, screener, pairs, sectors, registered questions, factors, backtests, risk model |
+| Paper account | The orders the algorithm wants next, and what the simulated books hold, traded, owe in tax, and how far they are from their backtest |
 | Live trading | Order ticket with its risk check, the broker's book, and what fills cost |
 | System | Evening run, data feeds, readiness and sign-offs, risk limits and live-trading locks |
 | Guide | The research loop, and every screen with a link |
+
+**Following one share from question to answer.** Research, Security describes it.
+Research, Decision says whether the algorithm would hold it, which rule
+decided, what could stop an order, and whether anything has shown that the
+algorithm works. Paper account, Next orders lists what it wants bought and
+sold, for the paper account or for an amount of cash you type in. Neither
+screen can place an order.
+
+**Live prices are for looking at.** They come from Yahoo, usually a few seconds
+after the trade, and every one is shown with its age. The algorithm decides
+once a day on closing prices and never sees them.
 
 **Stop trading** is on every screen. It takes the word KILL and a reason. There
 is no release button: releasing is a command, with a name and what was fixed.

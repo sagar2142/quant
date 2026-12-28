@@ -13,6 +13,7 @@
 
 import type { ResearchTab } from "../location";
 import { Analytics } from "./Analytics";
+import { Decision } from "./Decision";
 import { Factors } from "./Factors";
 import { Lab } from "./Lab";
 import { Research } from "./Research";
@@ -26,6 +27,7 @@ import { Tabs, type TabEntry } from "./ui";
 
 export const RESEARCH_TABS: readonly TabEntry<ResearchTab>[] = [
   { id: "security", label: "Security", hint: "One name, taken apart" },
+  { id: "decision", label: "Decision", hint: "Would the algorithm hold it, and which rule decided" },
   { id: "screener", label: "Screener", hint: "Which names, by what they have done" },
   { id: "crosssection", label: "Cross-section", hint: "Correlation, clusters and weights" },
   { id: "pairs", label: "Pairs", hint: "Which names keep a steady spread" },
@@ -75,9 +77,11 @@ export function ResearchDesk({
             symbol={symbol}
             venue={venue}
             onTrade={onTrade}
+            onDecision={() => onTab("decision")}
             onTradeContract={onTradeContract}
           />
         )}
+        {tab === "decision" && <Decision symbol={symbol} venue={venue} />}
         {tab === "screener" && (
           <Screener
             onPick={(picked) => {

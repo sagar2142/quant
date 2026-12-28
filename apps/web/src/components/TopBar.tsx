@@ -37,7 +37,7 @@ function MoneyBadge({ vitals }: { vitals: Vitals }) {
         className="money-badge waiting"
         title="The system is set to live, but no broker account answers, so no order can be sent."
       >
-        Live mode, no broker
+        Live<span className="roomy"> mode</span>, no broker
       </span>
     );
   return (

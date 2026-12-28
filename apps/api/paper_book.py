@@ -26,7 +26,7 @@ from fastapi import APIRouter
 
 from apps.api.auth import ReadAccess
 from apps.api.book import DEFAULT_STATE_DIR, BookResponse, PositionRow, _empty_book
-from apps.api.panel_source import _clusters_for, _price_tail, _symbol_map
+from apps.api.marks import _clusters_for, _price_tail, _symbol_map
 from apps.api.paper_books import MAIN_BOOK, book_store
 from apps.api.paper_status import PaperStatus, paper_status_of
 from core.instruments import InstrumentId

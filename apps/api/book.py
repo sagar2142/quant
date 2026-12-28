@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from apps.api.account_book import live_snapshot
 from apps.api.auth import ReadAccess
 from apps.api.limits import LimitRow, limit_rows
-from apps.api.panel_source import _symbol_map
+from apps.api.marks import _symbol_map
 from apps.api.sessions import SessionCookie
 from data.feeds.quotes import fetch_quotes
 from trading.risk.limits import RiskLimits
@@ -211,7 +211,7 @@ def build_book_router(marks_source: object | None = None) -> APIRouter:
 
     @router.get("/quotes", dependencies=[ReadAccess])
     def quotes(symbols: str = "") -> dict[str, object]:
-        """Delayed last-traded prices for display only.
+        """Last-traded prices for display only.
 
         **Never mixed into the panel.** Everything in `quant/` and `engine/`
         reads rows carrying a `receive_time`, so a decision can only see what
@@ -221,7 +221,7 @@ def build_book_router(marks_source: object | None = None) -> APIRouter:
         mid-session is not reading last night's close without knowing it.
 
         Every quote carries the age of the price itself, from the vendor's own
-        timestamp. A delayed quote presented as live is worse than no quote.
+        timestamp. An old quote presented as live is worse than no quote.
         """
         wanted = tuple(s for s in (symbols or "").split(",") if s.strip())
         if not wanted:

@@ -117,11 +117,18 @@ Individual feeds, when you want one specifically:
 
 ```powershell
 python -m apps.cli.ingest_nse --start 2019-01-01     # equity panel (2.5h cold)
+python -m apps.cli.ingest_nse --start 2019-01-01 --venue NSE_BE   # shares NSE has restricted
 python -m apps.cli.ingest_results --start 2019       # quarterly results + XBRL
 python -m apps.cli.ingest_events                     # announced calendar
 python -m apps.cli.ingest_sectors                    # industry classification
 python -m apps.cli.quality                           # data-quality suite
 ```
+
+The daily run keeps both price panels current. The second one holds shares NSE
+has moved to its trade-for-trade group, BE or BZ. They are never bought, and
+without their prices a holding that is moved there would keep its last ordinary
+price and be sold at it weeks later. Backfill it once if your lake is older than
+this note.
 
 ---
 

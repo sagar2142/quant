@@ -33,6 +33,7 @@ from apps.api.auth import ReadAccess
 from apps.api.book import DEFAULT_STATE_DIR, build_book_router
 from apps.api.broker_keys import build_broker_keys_router
 from apps.api.candles import build_candles_router
+from apps.api.decision import build_decision_router
 from apps.api.drift import build_drift_router
 from apps.api.evening import build_evening_router, prices_held
 from apps.api.jobs import JobRunner
@@ -274,6 +275,7 @@ def create_app(
     # must not carry seconds of work every second (35).
     app.include_router(build_drift_router(DEFAULT_STATE_DIR))
     app.include_router(build_paper_books_router(DEFAULT_STATE_DIR))
+    app.include_router(build_decision_router(DEFAULT_STATE_DIR))
     app.include_router(build_live_prices_router())
     # The fast research loop: score a signal without backtesting it.
     app.include_router(build_research_router())

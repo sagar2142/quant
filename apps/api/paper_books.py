@@ -20,7 +20,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from apps.api.auth import ReadAccess
-from apps.api.panel_source import _symbol_map
+from apps.api.marks import _symbol_map
 from apps.cli.paper_compare import MIN_SHARED, compare, find_books
 from apps.cli.tax import paper_trades, turning_long_term
 from core.calendars import IST

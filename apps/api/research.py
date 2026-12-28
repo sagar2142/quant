@@ -192,11 +192,11 @@ def _register_studies(router: APIRouter) -> None:
         factor work is actually moving.
         """
         from apps.api.book import DEFAULT_STATE_DIR  # noqa: PLC0415
+        from apps.api.marks import _latest_marks  # noqa: PLC0415
         from apps.api.panel_source import (  # noqa: PLC0415
             DEFAULT_VENUE,
             _index_fingerprint,
             _lake_fingerprint,
-            _latest_marks,
         )
         from trading.paper.state import PaperStateStore, StateCorruptError  # noqa: PLC0415
 

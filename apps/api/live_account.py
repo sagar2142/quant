@@ -20,7 +20,8 @@ import time
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 
-from apps.api.panel_source import _latest_marks, latest_quote
+from apps.api.marks import _latest_marks
+from apps.api.panel_source import latest_quote
 from apps.api.trade_account import LiveBroker, broker_for
 from core.instruments import InstrumentId
 from core.orders import Side

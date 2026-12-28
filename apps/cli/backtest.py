@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 
@@ -49,6 +50,11 @@ def nse_instrument(instrument_id: str, symbol: str) -> Instrument:
         currency=Currency.INR,
         tick_size=NSE_TICK,
     )
+
+
+#: What a share must clear before its size is compared with the others'. Named
+#: so a screen explaining why one was left out reads the rule and not a copy.
+ENTRY = UniverseSpec(min_sessions=20, lookback_days=60)
 
 
 def load_panel(store: PanelStore) -> pl.DataFrame:
@@ -91,7 +97,7 @@ def build_universe(
 
     universe = UniverseBuilder(store).build(
         as_decision_time(anchor),
-        UniverseSpec(top_n=top_n, min_sessions=20, lookback_days=60),
+        replace(ENTRY, top_n=top_n),
     )
     return tuple(InstrumentId(m) for m in universe.members)
 

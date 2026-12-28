@@ -15,7 +15,7 @@ from decimal import Decimal
 import polars as pl
 import pytest
 
-from apps.api.panel_source import _tail
+from apps.api.marks import _tail
 from apps.cli import ingest_nse
 from apps.cli.paper import announce
 from apps.cli.paper_cycle import Market, run_cycle_for

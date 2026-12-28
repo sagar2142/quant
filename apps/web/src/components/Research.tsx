@@ -12,10 +12,10 @@
  * and rolling-volatility panes are derived here from the same back-adjusted
  * OHLC the candles use — one download, one truth, no second opinion.
  *
- * **The verdict block is not a recommendation.** ADF, KPSS and Hurst describe
- * whether a series has been mean-reverting, which is a property of the past.
- * It is shown next to the tail statistics precisely so that "tradable as mean
- * reversion" is read beside "this name has a fat left tail".
+ * **Nothing here is a recommendation.** ADF, KPSS and Hurst describe whether a
+ * series has been mean-reverting, which is a property of the past. The block
+ * that reports them was headed "Verdict", and was read as one. What the
+ * algorithm would do with the share is on the Decision tab.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -110,6 +110,8 @@ export interface ResearchProps {
   symbol: string;
   venue: string;
   onTrade?: (symbol: string) => void;
+  /** What the algorithm makes of it. */
+  onDecision?: () => void;
   /** Send an option contract to the ticket. */
   onTradeContract?: (
     symbol: string,
@@ -121,6 +123,7 @@ export function Research({
   symbol,
   venue,
   onTrade,
+  onDecision,
   onTradeContract,
 }: ResearchProps) {
   const [security, setSecurity] = useState<Security | null>(null);
@@ -241,6 +244,11 @@ export function Research({
               </span>
             )}
           </>
+        )}
+        {onDecision && symbol && (
+          <button type="button" className="ghost" onClick={onDecision}>
+            See the decision
+          </button>
         )}
         {onTrade && symbol && (
           <button type="button" className="ghost" onClick={() => onTrade(symbol)}>
@@ -439,7 +447,7 @@ export function Research({
             </Block>
           )}
 
-          <Block title="Verdict" id="verdict" wide expanded={expanded === "verdict"} onToggle={toggle}
+          <Block title="How the price behaves" id="verdict" wide expanded={expanded === "verdict"} onToggle={toggle}
             popWindow={popouts.windows.get("verdict") ?? null}
             onPopout={popouts.toggle}
           >

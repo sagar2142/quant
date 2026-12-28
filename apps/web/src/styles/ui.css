@@ -325,6 +325,72 @@
   text-align: right;
 }
 
+/* ── one share, one answer ───────────────────────────────────────────── */
+
+.decision {
+  border-left: 4px solid var(--border-strong);
+  display: grid;
+  gap: var(--space-4) var(--space-8);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  padding: var(--space-5);
+}
+.decision[data-answer="hold"] {
+  border-left-color: var(--profit);
+}
+.proof {
+  align-content: start;
+  color: var(--text-secondary);
+  display: grid;
+  font-size: var(--text-sm);
+  gap: var(--space-2);
+  justify-items: start;
+}
+.rows > .check-row {
+  align-items: center;
+}
+.check-row strong,
+.signal-row strong {
+  font-weight: 500;
+}
+.check-row small {
+  color: var(--text-secondary);
+  display: block;
+  font-size: var(--text-sm);
+}
+.check-row .badge {
+  flex: none;
+}
+.rows > .signal-row {
+  align-items: stretch;
+  flex-direction: column;
+  gap: 6px;
+}
+.signal-head {
+  align-items: center;
+  display: flex;
+  gap: var(--space-3);
+  justify-content: space-between;
+}
+
+.amount-form {
+  align-items: end;
+  display: flex;
+  gap: var(--space-3);
+}
+.amount-form label {
+  color: var(--text-secondary);
+  display: grid;
+  font-size: var(--text-xs);
+  gap: 2px;
+}
+.reasons small {
+  color: var(--text-secondary);
+  display: block;
+  font-size: var(--text-xs);
+  max-width: 40ch;
+  white-space: normal;
+}
+
 /* ── progress towards a count ────────────────────────────────────────── */
 
 .meter {
@@ -507,7 +573,8 @@
   .columns > * {
     gap: var(--space-4);
   }
-  .columns {
+  .columns,
+  .decision {
     grid-template-columns: minmax(0, 1fr);
   }
   .tabstrip {

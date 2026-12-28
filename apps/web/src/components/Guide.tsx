@@ -113,7 +113,7 @@ const STEPS: Step[] = [
       "One cycle a session against real closing prices, with simulated fills and no money. " +
       "It measures the gap between what the backtest promised and what the market did.",
     command: "python -m apps.cli.paper --top 30",
-    screen: { name: "Paper account", link: "#/paper/overview" },
+    screen: { name: "Paper account, Next orders", link: "#/paper/orders" },
     failure:
       "If the book and the record disagree it halts, and stays halted through restarts until " +
       "you clear it with --clear-halt.",

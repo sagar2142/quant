@@ -26,14 +26,17 @@ import {
 } from "../format";
 import type { PaperTab } from "../location";
 import { bookName, equityPoints, type CycleRow, type PaperBook, type PaperBooks } from "../overview";
+import { useLivePrices } from "../livePrices";
 import { useApi } from "../useApi";
 import { BacktestCheck } from "./BacktestCheck";
 import { EquityChart } from "./EquityChart";
+import { NextOrders } from "./NextOrders";
 import { Th } from "./Th";
-import { Card, Figure, Meter, Page, ReadState, Tabs, type TabEntry } from "./ui";
+import { Badge, Card, Figure, Meter, Page, ReadState, Tabs, type TabEntry } from "./ui";
 
 export const PAPER_TABS: readonly TabEntry<PaperTab>[] = [
   { id: "overview", label: "Overview", hint: "What each book is worth, and how it got there" },
+  { id: "orders", label: "Next orders", hint: "What the algorithm wants bought and sold" },
   { id: "holdings", label: "Holdings", hint: "What the book holds now" },
   { id: "trades", label: "Trades", hint: "Every simulated fill" },
   { id: "check", label: "Backtest check", hint: "Does the simulation match what the backtest promised" },
@@ -54,6 +57,9 @@ interface Holding {
   market_value: number;
   unrealised_pnl: number;
   weight_pct: number;
+  price_date: string | null;
+  price_is_old: boolean;
+  restricted: boolean;
 }
 
 interface Book {
@@ -109,7 +115,7 @@ export function PaperAccount({ tab, onTab, onSecurity }: PaperAccountProps) {
         active={tab}
         onPick={onTab}
         end={
-          tab !== "check" && names.length > 1 ? (
+          tab !== "check" && tab !== "orders" && names.length > 1 ? (
             <div className="segmented small" role="group" aria-label="Which book">
               {names.map((name) => (
                 <button
@@ -134,6 +140,7 @@ export function PaperAccount({ tab, onTab, onSecurity }: PaperAccountProps) {
               {books.data && <OverviewTab books={books.data} book={book} />}
             </>
           )}
+          {tab === "orders" && <NextOrders onSecurity={onSecurity} />}
           {tab === "holdings" && <HoldingsTab book={book} onSecurity={onSecurity} />}
           {tab === "trades" && <TradesTab book={book} onSecurity={onSecurity} />}
           {tab === "check" && <BacktestCheck />}
@@ -319,6 +326,16 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
   const read = useApi<Book>(`/paper/book?book=${book}`);
   const held = read.data;
   const rows = [...(held?.positions ?? [])].sort((a, b) => b.market_value - a.market_value);
+  const live = useLivePrices(rows.map((row) => row.symbol));
+  // Only while the market is moving: afterwards the closing price is the price,
+  // and a second total beside it would be the same figure twice.
+  const worthNow =
+    held && live.moving
+      ? rows.reduce(
+          (sum, row) => sum + row.quantity * (live.prices[row.symbol]?.price ?? row.last_price),
+          held.cash,
+        )
+      : null;
 
   return (
     <>
@@ -326,7 +343,11 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
       {held && (
         <Card
           title={bookName(book)}
-          aside={`${plural(rows.length, "holding")}, simulated`}
+          aside={
+            worthNow === null
+              ? `${plural(rows.length, "holding")}, simulated`
+              : `Worth ${formatMoney(worthNow, "₹", "indian", 0)} now, simulated`
+          }
         >
           <div className="card-table">
             <table>
@@ -336,6 +357,7 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
                   <Th className="num">qty</Th>
                   <Th className="num">avg</Th>
                   <Th className="num">last</Th>
+                  <th className="num">Now</th>
                   <th className="num">Value</th>
                   <th className="num">Share of book</th>
                   <Th className="num">unrealised</Th>
@@ -347,10 +369,14 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
                   <tr key={row.instrument_id}>
                     <td>
                       <SymbolLink symbol={row.symbol} onOpen={onSecurity} />
+                      <PriceNote row={row} />
                     </td>
                     <td className="num">{row.quantity.toLocaleString("en-IN")}</td>
                     <td className="num">{formatPrice(row.average_price)}</td>
                     <td className="num">{formatPrice(row.last_price)}</td>
+                    <td className={`num ${signClass(live.prices[row.symbol]?.change_pct)}`}>
+                      {formatPrice(live.prices[row.symbol]?.price)}
+                    </td>
                     <td className="num">{formatMoney(row.market_value, "₹", "indian", 0)}</td>
                     <td className="num">{formatLevel(row.weight_pct)}</td>
                     <td className={`num ${signClass(row.unrealised_pnl)}`}>
@@ -365,7 +391,7 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
                 ))}
                 {rows.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="empty">
+                    <td colSpan={9} className="empty">
                       This book holds only cash.
                     </td>
                   </tr>
@@ -373,7 +399,7 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
               </tbody>
               <tfoot>
                 <tr>
-                  <td colSpan={4}>Cash</td>
+                  <td colSpan={5}>Cash</td>
                   <td className="num">{formatMoney(held.cash, "₹", "indian", 0)}</td>
                   <td className="num">
                     {formatLevel(held.equity > 0 ? held.cash / held.equity : null)}
@@ -381,7 +407,7 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
                   <td colSpan={2} />
                 </tr>
                 <tr>
-                  <td colSpan={4}>Total</td>
+                  <td colSpan={5}>Total</td>
                   <td className="num">{formatMoney(held.equity, "₹", "indian", 0)}</td>
                   <td className="num">{formatLevel(1)}</td>
                   <td className={`num ${signClass(held.unrealised_pnl)}`}>
@@ -392,8 +418,37 @@ function HoldingsTab({ book, onSecurity }: { book: string; onSecurity: (s: strin
               </tfoot>
             </table>
           </div>
+          <div className="card-body">
+            <p className="prose">
+              Value and profit are at the last close.{" "}
+              {live.label && `Now: ${live.label.charAt(0).toLowerCase()}${live.label.slice(1)}.`}
+            </p>
+          </div>
         </Card>
       )}
+    </>
+  );
+}
+
+/** What is unusual about a holding's price, if anything. */
+function PriceNote({ row }: { row: Holding }) {
+  if (row.price_is_old) {
+    return (
+      <>
+        {" "}
+        <Badge tone="warn">
+          {row.price_date ? `No price since ${formatDay(row.price_date)}` : "No price"}
+        </Badge>
+      </>
+    );
+  }
+  if (!row.restricted) return null;
+  return (
+    <>
+      {" "}
+      <span title="NSE has limited it to trade-for-trade. It can be sold, and is not bought.">
+        <Badge tone="warn">Restricted</Badge>
+      </span>
     </>
   );
 }

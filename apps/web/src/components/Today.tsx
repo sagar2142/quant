@@ -183,7 +183,10 @@ export function Today({
                   </div>
                   <p className="prose">
                     Simulated money. {formatPercent(main.growth)} since{" "}
-                    {formatDay(main.first_session, true)}, over {plural(main.cycles, "session")}.
+                    {formatDay(main.first_session, true)}, over {plural(main.cycles, "session")}.{" "}
+                    <button type="button" className="link" onClick={() => onGo("paper/orders")}>
+                      See its next orders
+                    </button>
                   </p>
                 </div>
                 <EquityChart

@@ -30,6 +30,7 @@ export type AccountView = "none" | "auth" | "settings";
 export const TABS = {
   research: [
     "security",
+    "decision",
     "screener",
     "crosssection",
     "pairs",
@@ -39,7 +40,7 @@ export const TABS = {
     "lab",
     "riskmodel",
   ],
-  paper: ["overview", "holdings", "trades", "check", "tax"],
+  paper: ["overview", "orders", "holdings", "trades", "check", "tax"],
   live: ["desk", "journal"],
   system: ["evening", "data", "readiness", "limits"],
 } as const;
