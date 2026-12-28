@@ -175,12 +175,19 @@ class TestLabEndpoints:
         client, _ = lab
         assert client.post("/lab/backtest", json={"strategy": "wishful"}).status_code == 422
 
-    def test_a_submitted_backtest_returns_a_job_not_a_result(self, lab) -> None:
+    def test_a_submitted_backtest_returns_a_job_not_a_result(self, lab, monkeypatch) -> None:
+        """The run is held open until the reply is read. A real one on a machine
+        with no prices can fail before the reply is written, and then reports that."""
+        release = threading.Event()
+        monkeypatch.setattr(
+            "apps.api.lab._backtest", lambda _request, _report: {"ok": release.wait(TIMEOUT)}
+        )
         client, runner = lab
         body = client.post("/lab/backtest", json={"strategy": "hold", "top": 2}).json()
         assert body["state"] in ("queued", "running")
         assert body["result"] is None
-        assert runner.get(body["id"]) is not None
+        release.set()
+        assert wait_for(runner, body["id"]).result == {"ok": True}
 
     def test_an_unknown_job_is_a_404(self, lab) -> None:
         client, _ = lab
