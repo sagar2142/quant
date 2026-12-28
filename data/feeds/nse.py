@@ -60,6 +60,16 @@ PUBLICATION_LAG = timedelta(hours=2, minutes=30)
 #: default because fills there are not realistic.
 DEFAULT_SERIES = ("EQ",)
 
+#: Where NSE moves a share it is watching: every trade must be delivered, so
+#: nothing can be bought and sold within the day.
+#:
+#: Kept in a store of their own rather than mixed into the panel. Research and
+#: the paper book must not pick these names, and somebody already holding one
+#: must still be able to see what it is worth and sell it. HFCL spent three
+#: months of 2026 here, and a book that knew only `EQ` went on pricing it at
+#: the last close it had seen.
+RESTRICTED_SERIES = ("BE", "BZ")
+
 _LEGACY_COLUMNS = {
     "symbol": "SYMBOL",
     "series": "SERIES",

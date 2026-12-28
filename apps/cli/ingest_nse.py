@@ -33,12 +33,13 @@ from core.config import settings
 from data.feeds.bse import BSE_SERIES, T0_SUFFIX, bse_udiff_url
 from data.feeds.nse import (
     DEFAULT_SERIES,
+    RESTRICTED_SERIES,
     BhavcopyFormatError,
     legacy_url,
     parse_bhavcopy,
     udiff_url,
 )
-from data.store.panel import PanelStore
+from data.store.panel import RESTRICTED_VENUE, PanelStore
 
 SATURDAY = 5
 
@@ -82,6 +83,8 @@ BSE_HEADERS = {
 
 def series_for(venue: str) -> tuple[str, ...]:
     """Which security groups count as equity on this exchange."""
+    if venue == RESTRICTED_VENUE:
+        return RESTRICTED_SERIES
     return BSE_SERIES if venue == "BSE" else DEFAULT_SERIES
 
 
@@ -148,10 +151,13 @@ def ingest_payload(
     if venue == "BSE":
         # Same ISIN, different settlement cycle — see `is_parallel_settlement`.
         bars = bars.filter(~pl.col("symbol").str.ends_with(T0_SUFFIX))
+    # A share moved to the trade-for-trade group is the same share. It keeps
+    # its identity, or a holding could not be matched to its own price.
+    exchange = "NSE" if venue == RESTRICTED_VENUE else venue
     frame = bars.with_columns(
         [
             (
-                f"{venue}:"
+                f"{exchange}:"
                 + bars["isin"].zip_with(bars["isin"].str.len_chars() > 0, bars["symbol"])
             ).alias("instrument_id")
         ]
@@ -170,6 +176,19 @@ def ingest_payload(
     return panel.write_session(session, frame)
 
 
+def ingest_restricted(panel: PanelStore, payload: bytes, session: date) -> int:
+    """Write the trade-for-trade shares out of an NSE file already in hand.
+
+    Returns how many there were. None is an ordinary answer for an old file and
+    never a reason to fail the session it came with.
+    """
+    store = PanelStore(panel.root, venue=RESTRICTED_VENUE)
+    try:
+        return ingest_payload(store, payload, session, RESTRICTED_VENUE, RESTRICTED_SERIES)
+    except BhavcopyFormatError:
+        return 0
+
+
 def ingest_directory(panel: PanelStore, directory: Path) -> tuple[int, int]:
     files = sorted(p for p in directory.iterdir() if p.suffix.lower() in {".csv", ".zip"})
     if not files:
@@ -184,7 +203,10 @@ def ingest_directory(panel: PanelStore, directory: Path) -> tuple[int, int]:
             failed += 1
             continue
         try:
-            count = ingest_payload(panel, path.read_bytes(), session)
+            payload = path.read_bytes()
+            if panel.venue == "NSE":
+                ingest_restricted(panel, payload, session)
+            count = ingest_payload(panel, payload, session, panel.venue, series_for(panel.venue))
         except BhavcopyFormatError as exc:
             print(f"{path.name:<44} FAIL  {exc}")
             failed += 1
@@ -236,6 +258,11 @@ def fetch_range(  # noqa: PLR0913, PLR0917 - a date range, a venue, and how to p
                     print(f"{day}  HTTP {response.status_code} (holiday or unavailable)")
                     failed += 1
                 else:
+                    # Before the panel itself: a session already in the panel
+                    # is not fetched again, so one written first and then
+                    # interrupted would never get these.
+                    if venue == "NSE":
+                        ingest_restricted(panel, response.content, day)
                     count = ingest_payload(panel, response.content, day, venue, series_for(venue))
                     print(f"{day}  {count:>5} rows")
                     ok += 1
@@ -257,11 +284,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--end", type=date.fromisoformat, default=None)
     parser.add_argument(
         "--venue",
-        choices=["NSE", "BSE"],
+        choices=["NSE", "BSE", RESTRICTED_VENUE],
         default="NSE",
         help=(
             "Which exchange to ingest. Written to a separate panel: the two "
-            "are different venues with different prices, not one merged tape."
+            "are different venues with different prices, not one merged tape. "
+            f"{RESTRICTED_VENUE} fills in NSE's trade-for-trade shares for sessions "
+            "fetched before those were kept."
         ),
     )
     parser.add_argument("--lake", default=None)

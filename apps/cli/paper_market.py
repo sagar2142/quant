@@ -13,7 +13,8 @@ argument parsing is how a test ends up asserting on a `Namespace`.
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, time
+from dataclasses import dataclass
+from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
@@ -22,14 +23,20 @@ import polars as pl
 from core.clock import UTC, as_decision_time, utc_now
 from core.config import settings
 from core.instruments import InstrumentId
+from data.store.bars import NoDataError
+from data.store.panel import RESTRICTED_VENUE, PanelStore
 from quant.strategies.base import MarketView
 
 __all__ = [
     "ADV_WINDOW",
+    "Prices",
     "announced_results",
-    "latest_marks",
+    "latest_prices",
+    "latest_session",
     "latest_view",
+    "restricted_bars",
     "results_ahead",
+    "traded_in_latest",
     "trailing_adv",
 ]
 
@@ -45,12 +52,78 @@ def latest_view(history: pl.DataFrame, universe: tuple[InstrumentId, ...]) -> Ma
     return MarketView(as_of=as_of, history=history, universe=universe)
 
 
-def latest_marks(history: pl.DataFrame) -> dict[InstrumentId, Decimal]:
-    latest = history.sort("event_time").group_by("instrument_id").agg(pl.col("close").last())
-    return {
-        InstrumentId(i): Decimal(str(c))
-        for i, c in zip(latest["instrument_id"], latest["close"], strict=True)
-    }
+def latest_session(history: pl.DataFrame) -> date:
+    """The newest session in the panel."""
+    stamp = history["event_time"].max()
+    assert isinstance(stamp, datetime)
+    return stamp.date()
+
+
+@dataclass(frozen=True)
+class Prices:
+    """The last close of every share, and the session each one belongs to.
+
+    **The date is not optional.** This was a bare map of closes, and the last
+    close of a share that has stopped trading is just as much a number as one
+    struck today. HFCL left the ordinary group on 3 September 2026; the book
+    bought it that evening and sold it two months later, both at the close of
+    2 September.
+    """
+
+    session: date
+    marks: dict[InstrumentId, Decimal]
+    dates: dict[InstrumentId, date]
+
+    @property
+    def unpriced(self) -> frozenset[InstrumentId]:
+        """Shares with no price in this session. Valued at their last, never traded."""
+        return frozenset(i for i, day in self.dates.items() if day < self.session)
+
+
+def latest_prices(history: pl.DataFrame, session: date | None = None) -> Prices:
+    """Each share's last close, and when it was struck.
+
+    Args:
+        session: What counts as current. The newest session in `history` unless
+            the caller has rows from more than one source.
+    """
+    latest = (
+        history.sort("event_time")
+        .group_by("instrument_id")
+        .agg(pl.col("close").last(), pl.col("event_time").last().dt.date().alias("day"))
+    )
+    keys = [InstrumentId(i) for i in latest["instrument_id"]]
+    return Prices(
+        session=session or latest_session(history),
+        marks=dict(zip(keys, (Decimal(str(c)) for c in latest["close"]), strict=True)),
+        dates=dict(zip(keys, latest["day"], strict=True)),
+    )
+
+
+def restricted_bars(lake: Path) -> pl.DataFrame:
+    """Shares NSE has moved to trade-for-trade, or an empty frame when none are held.
+
+    Used to value and to sell something already owned. Never shown to a
+    strategy, which must not choose one.
+    """
+    store = PanelStore(lake, venue=RESTRICTED_VENUE)
+    try:
+        return store.view(as_of=as_decision_time(utc_now()))
+    except NoDataError:
+        return pl.DataFrame()
+
+
+def traded_in_latest(
+    history: pl.DataFrame, universe: tuple[InstrumentId, ...]
+) -> tuple[InstrumentId, ...]:
+    """The members that have a price in the newest session.
+
+    Membership is measured over sixty sessions, so a share that stopped trading
+    yesterday is still a member today. Ranking it would rank a frozen price.
+    """
+    current = history.filter(pl.col("event_time").dt.date() == latest_session(history))
+    present = set(current["instrument_id"])
+    return tuple(i for i in universe if i in present)
 
 
 def trailing_adv(history: pl.DataFrame) -> dict[InstrumentId, Decimal]:

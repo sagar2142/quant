@@ -36,6 +36,10 @@ PANEL_SCHEMA: dict[str, pl.DataType] = {
 }
 
 
+#: The panel that holds NSE's trade-for-trade shares, beside the ordinary one.
+RESTRICTED_VENUE = "NSE_BE"
+
+
 class PanelStore:
     """One Parquet file per session: ``<root>/panel/<venue>/<year>/<date>.parquet``."""
 

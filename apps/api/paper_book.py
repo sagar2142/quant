@@ -26,7 +26,7 @@ from fastapi import APIRouter
 
 from apps.api.auth import ReadAccess
 from apps.api.book import DEFAULT_STATE_DIR, BookResponse, PositionRow, _empty_book
-from apps.api.panel_source import _clusters_for, _latest_marks, _symbol_map
+from apps.api.panel_source import _clusters_for, _price_tail, _symbol_map
 from apps.api.paper_books import MAIN_BOOK, book_store
 from apps.api.paper_status import PaperStatus, paper_status_of
 from core.instruments import InstrumentId
@@ -59,8 +59,7 @@ def build_paper_router(marks_source: object | None = None) -> APIRouter:
             # "nothing here".
             return _empty_book()
 
-        marks = _latest_marks(marks_source)
-        symbols = _symbol_map(marks_source)
+        tail = _price_tail(marks_source)
         held = tuple(i for i, p in state.portfolio.positions.items() if not p.is_flat)
         clusters = _clusters_for(marks_source, held)
         rows: list[PositionRow] = []
@@ -69,13 +68,14 @@ def build_paper_router(marks_source: object | None = None) -> APIRouter:
         for instrument_id, position in sorted(state.portfolio.positions.items()):
             if position.is_flat:
                 continue
-            last = marks.get(instrument_id, position.average_price)
+            last = tail.marks.get(instrument_id, position.average_price)
+            priced = tail.dates.get(instrument_id)
             value = position.market_value(last)
             position_value += value
             rows.append(
                 PositionRow(
                     instrument_id=str(instrument_id),
-                    symbol=symbols.get(instrument_id, str(instrument_id)),
+                    symbol=tail.symbols.get(instrument_id, str(instrument_id)),
                     quantity=float(position.quantity),
                     average_price=float(position.average_price),
                     last_price=float(last),
@@ -83,6 +83,9 @@ def build_paper_router(marks_source: object | None = None) -> APIRouter:
                     unrealised_pnl=float(position.unrealised_pnl(last)),
                     weight_pct=0.0,
                     cluster=clusters.get(instrument_id, ""),
+                    price_date=priced.isoformat() if priced else None,
+                    price_is_old=priced is None or priced != tail.session,
+                    restricted=instrument_id in tail.restricted,
                 )
             )
 

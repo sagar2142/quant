@@ -151,6 +151,22 @@ class AlertRouter:
             )
         )
 
+    def unpriced(self, names: list[str]) -> bool:
+        """Shares the book holds or wants that had no price tonight.
+
+        A warning rather than a page: the book refuses to trade them, so nothing
+        wrong is happening. But their value is frozen, and the drawdown measured
+        on it is too.
+        """
+        return self.send(
+            Alert(
+                severity=Severity.WARN,
+                title=f"{len(names)} share(s) with no price",
+                body=f"Valued at their last close and not traded: {', '.join(names)}.",
+                runbook="ops/runbooks/data_outage.md",
+            )
+        )
+
     def daily_summary(self, pnl: Decimal, positions: int, drift: float | None) -> bool:
         body = f"P&L {pnl:+,.2f} across {positions} position(s)."
         if drift is not None:

@@ -72,6 +72,14 @@ class PositionRow(BaseModel):
     #: "not measured", not "in no group": the concentration limit is unchecked
     #: for that position rather than cleared.
     cluster: str = ""
+    #: The session `last_price` was struck in. Null when no price is known at
+    #: all and the figure is what was paid.
+    price_date: str | None = None
+    #: True when the share did not trade in the newest session, so this value is
+    #: not today's and the simulation will not trade it.
+    price_is_old: bool = False
+    #: True when NSE has moved it to trade-for-trade.
+    restricted: bool = False
 
 
 class BookResponse(BaseModel):

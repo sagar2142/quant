@@ -420,7 +420,7 @@ class TestHeldNamesStayMarkable:
 
         import polars as pl
 
-        from apps.cli.paper import run_cycle_for
+        from apps.cli.paper_cycle import Market, run_cycle_for
         from core.clock import UTC
 
         held = "NSE:INE000H01010"
@@ -464,5 +464,6 @@ class TestHeldNamesStayMarkable:
             lookback=60, skip=5, gross=Decimal("0.9"), top=1, lake=None, rebalance_every=1
         )
         # The universe contains only the ranked name; the held one has dropped.
-        report = run_cycle_for(state, history, (InstrumentId(ranked),), args)
+        market = Market(history, (InstrumentId(ranked),), pl.DataFrame())
+        report = run_cycle_for(state, market, args)
         assert report is not None

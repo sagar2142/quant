@@ -16,19 +16,22 @@ than an empty frame three layers in that reads as "this symbol has no history".
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+from datetime import date
 from decimal import Decimal
 from functools import lru_cache
 
 import polars as pl
 from fastapi import HTTPException
 
+from apps.cli.paper_market import latest_prices, latest_session, restricted_bars
 from core.clock import as_decision_time, utc_now
 from core.config import settings
 from core.instruments import InstrumentId
 from data.feeds.nse_indices import BENCHMARK
 from data.store.bars import NoDataError
 from data.store.indices import IndexStore
-from data.store.panel import PanelStore
+from data.store.panel import RESTRICTED_VENUE, PanelStore
 
 MAX_SYMBOLS = 40
 
@@ -82,13 +85,16 @@ __all__ = [
     "SEARCH_LIMIT",
     "SUGGESTIONS",
     "VENUES",
+    "Tail",
     "_clusters_for",
     "_index_fingerprint",
     "_lake_fingerprint",
     "_latest_marks",
     "_not_found",
     "_panel",
+    "_price_tail",
     "_read_panel",
+    "_restricted",
     "_symbol_map",
     "_windowed",
     "benchmark",
@@ -294,7 +300,7 @@ def _symbol_map(source: object | None) -> dict[InstrumentId, str]:
     name whose ticker cannot be resolved falls back to showing the id rather
     than an empty cell.
     """
-    return _resolve(source)[1]
+    return _resolve(source).symbols
 
 
 def _latest_marks(source: object | None) -> dict[InstrumentId, Decimal]:
@@ -303,36 +309,69 @@ def _latest_marks(source: object | None) -> dict[InstrumentId, Decimal]:
     Falls back to an empty map when the panel cannot be read: positions then
     show at cost, which is visibly wrong rather than invisibly stale.
     """
-    return _resolve(source)[0]
+    return _resolve(source).marks
 
 
-def _tail(history: pl.DataFrame) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    """Last close and last symbol per instrument, in a single pass.
+def _price_tail(source: object | None) -> Tail:
+    """The same closes with the session each belongs to, for a screen that shows
+    a holding and must say when its price is old."""
+    return _resolve(source)
 
-    Both maps come from the same sort because they answer the same question of
-    the same rows. Computing them separately sorted 3.3M rows twice for one
-    screen.
+
+@dataclass(frozen=True)
+class Tail:
+    """The newest thing known about each instrument."""
+
+    marks: dict[InstrumentId, Decimal] = field(default_factory=dict)
+    symbols: dict[InstrumentId, str] = field(default_factory=dict)
+    #: The session each close was struck in.
+    dates: dict[InstrumentId, date] = field(default_factory=dict)
+    #: Shares whose newest price came from NSE's trade-for-trade group.
+    restricted: frozenset[InstrumentId] = frozenset()
+    #: The newest session in the ordinary panel. None when there is no panel.
+    session: date | None = None
+
+
+def _tail(history: pl.DataFrame, restricted: pl.DataFrame | None = None) -> Tail:
+    """Last close, its session and last symbol per instrument.
+
+    A share NSE has moved to trade-for-trade leaves the ordinary panel and goes
+    on trading. Its rows are read here too, so something already held is priced
+    at what it is worth rather than at the last day it was ordinary.
     """
-    latest = (
-        history.sort("event_time")
-        .group_by("instrument_id")
-        .agg(pl.col("close").last(), pl.col("symbol").last())
-    )
-    marks = {
-        InstrumentId(i): Decimal(str(c))
-        for i, c in zip(latest["instrument_id"], latest["close"], strict=True)
-    }
+    if history.is_empty():
+        return Tail()
+    session = latest_session(history)
+    columns = ["event_time", "instrument_id", "symbol", "close"]
+    rows = history.select(columns)
+    limited: frozenset[InstrumentId] = frozenset()
+    if restricted is not None and not restricted.is_empty():
+        ordinary = latest_prices(rows, session).dates
+        aside = latest_prices(restricted, session).dates
+        limited = frozenset(i for i, day in aside.items() if i not in ordinary or day > ordinary[i])
+        rows = pl.concat([rows, restricted.select(columns)])
+    prices = latest_prices(rows, session)
+    names = rows.sort("event_time").group_by("instrument_id").agg(pl.col("symbol").last())
     symbols = {
         InstrumentId(i): str(s)
-        for i, s in zip(latest["instrument_id"], latest["symbol"], strict=True)
+        for i, s in zip(names["instrument_id"], names["symbol"], strict=True)
     }
-    return marks, symbols
+    return Tail(prices.marks, symbols, prices.dates, limited, session)
+
+
+def _restricted() -> pl.DataFrame:
+    """The trade-for-trade panel, re-read only when it has changed."""
+    return _read_restricted(_lake_fingerprint(RESTRICTED_VENUE))
 
 
 @lru_cache(maxsize=1)
-def _read_tail(
-    fingerprint: tuple[int, str],
-) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+def _read_restricted(fingerprint: tuple[int, str]) -> pl.DataFrame:
+    del fingerprint  # cache identity only
+    return restricted_bars(settings.lake)
+
+
+@lru_cache(maxsize=1)
+def _read_tail(fingerprint: tuple[int, str], restricted: tuple[int, str]) -> Tail:
     """`_tail` over one state of the lake.
 
     **The console polls once a second**, and three endpoints need these maps.
@@ -341,17 +380,15 @@ def _read_tail(
     nothing, it went on marking the book at the closes it started with after
     every ingest, beside a feed light reporting the new session.
     """
-    del fingerprint  # cache identity only
-    return _tail(_panel())
+    del fingerprint, restricted  # cache identity only
+    return _tail(_panel(), _restricted())
 
 
-def _cached_tail() -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
-    return _read_tail(_lake_fingerprint())
+def _cached_tail() -> Tail:
+    return _read_tail(_lake_fingerprint(), _lake_fingerprint(RESTRICTED_VENUE))
 
 
-def _resolve(
-    source: object | None,
-) -> tuple[dict[InstrumentId, Decimal], dict[InstrumentId, str]]:
+def _resolve(source: object | None) -> Tail:
     """Marks and symbols, from an injected panel or the cached one.
 
     An injected frame is a test fixture and is never cached — caching it would
@@ -362,4 +399,4 @@ def _resolve(
             return _tail(source)
         return _cached_tail()
     except Exception:  # noqa: BLE001 - a monitoring surface must not 500 on data
-        return {}, {}
+        return Tail()
