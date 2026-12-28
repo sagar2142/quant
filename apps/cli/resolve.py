@@ -54,7 +54,7 @@ from apps.cli.resolve_studies import (
 from core.config import settings
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
-from engine.experiments.registry import HypothesisStatus
+from engine.experiments.registry import HypothesisStatus, Rejection
 from engine.experiments.repository import ExperimentRepository
 from ops.db import optional_connection
 from quant.research.factors import (
@@ -66,6 +66,9 @@ from quant.research.factors import (
 from quant.research.ic import analyse_factor
 
 RULE = "─" * 78
+
+#: What the register calls the stage this module judges at.
+STAGE = "signal test"
 
 #: Which factor tests which registered question, keyed by the opening words of
 #: the statement so a reworded mechanism does not silently unmap it.
@@ -259,6 +262,21 @@ def resolve_one(
     return run_study(history, *study)
 
 
+def record_verdict(
+    repository: ExperimentRepository, hypothesis_id: uuid.UUID, verdict: Verdict
+) -> None:
+    """Close the question, keeping the numbers a rejection was made on.
+
+    Without them the register says no and cannot say why, and the next person
+    to have the idea has to run it again to find out.
+    """
+    repository.resolve_hypothesis(hypothesis_id, verdict.status)
+    if verdict.status is HypothesisStatus.REJECTED:
+        repository.record_rejection(
+            Rejection(hypothesis_id=hypothesis_id, killed_at_stage=STAGE, reason=verdict.reason)
+        )
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Close hypotheses against their own criteria")
     parser.add_argument(
@@ -353,8 +371,8 @@ def run(argv: list[str] | None = None) -> int:
             print()
             return 0
 
-        for hypothesis_id, _, status, _ in verdicts:
-            repository.resolve_hypothesis(hypothesis_id, status)
+        for hypothesis_id, _, status, reason in verdicts:
+            record_verdict(repository, hypothesis_id, Verdict(status, reason))
         connection.commit()
         print(f"\n  recorded {len(verdicts)} verdicts")
         print()

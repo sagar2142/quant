@@ -13,6 +13,7 @@ audit trail the M6/M7 gate exists to protect.
 from __future__ import annotations
 
 import argparse
+import uuid
 from datetime import date, datetime, timedelta
 
 import numpy as np
@@ -25,11 +26,13 @@ from apps.cli.resolve import (
     committed_horizon,
     factor_for,
     judge,
+    record_verdict,
     run_study,
     threshold,
 )
+from apps.cli.resolve_studies import Verdict
 from core.clock import UTC
-from engine.experiments.registry import HypothesisStatus
+from engine.experiments.registry import HypothesisStatus, Rejection
 from quant.research.factors import Factor
 from tests.test_research import panel
 
@@ -281,6 +284,29 @@ class TestSizing:
         frame = pl.DataFrame({"event_time": [datetime(2020, 1, 1)]})
         verdict = resolve_studies.run_sizing_study(frame, "dev", self.ARGS)
         assert verdict.status is HypothesisStatus.OPEN
+
+
+@pytest.mark.parametrize(
+    ("status", "kept"), [(HypothesisStatus.REJECTED, True), (HypothesisStatus.ABANDONED, False)]
+)
+def test_a_rejection_keeps_the_numbers_it_was_made_on(status, kept):
+    """They were printed and lost: the register said no and could not say why."""
+
+    class Register:
+        def __init__(self) -> None:
+            self.closed: list[object] = []
+            self.reasons: list[str] = []
+
+        def resolve_hypothesis(self, question: uuid.UUID, verdict: HypothesisStatus) -> None:
+            self.closed.append((question, verdict))
+
+        def record_rejection(self, rejection: Rejection) -> None:
+            self.reasons.append(rejection.reason)
+
+    register, question = Register(), uuid.uuid4()
+    record_verdict(register, question, Verdict(status, "IC(21d) +0.0010"))
+    assert register.closed == [(question, status)]
+    assert register.reasons == (["IC(21d) +0.0010"] if kept else [])
 
 
 def test_the_second_round_says_enough_to_be_wrong():
