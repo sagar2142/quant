@@ -52,6 +52,8 @@ class DriftResponse(BaseModel):
     mean_drift: float | None
     worst_session: str | None
     worst_gap: float | None
+    #: Evenings only the backtest traded, because the machine was off.
+    missed: int
     #: True when paper *beat* the model, which is the worse finding: the
     #: backtest was pessimistic in a way nobody designed.
     paper_ahead: bool
@@ -81,6 +83,7 @@ def _response(report: DriftReport) -> DriftResponse:
             mean_drift=None,
             worst_session=None,
             worst_gap=None,
+            missed=0,
             paper_ahead=False,
         )
     return DriftResponse(
@@ -95,6 +98,7 @@ def _response(report: DriftReport) -> DriftResponse:
         mean_drift=report.mean_drift,
         worst_session=report.worst_session.isoformat() if report.worst_session else None,
         worst_gap=report.worst_gap,
+        missed=report.missed,
         paper_ahead=report.gap > 0,
     )
 

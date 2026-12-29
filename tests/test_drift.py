@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from apps.api.paper_status import paper_status_of
+from apps.cli.drift import format_report
 from quant.math.metrics.drift import MIN_SESSIONS, compare_curves
 from trading.paper.state import PaperStateStore
 
@@ -102,6 +103,17 @@ class TestDriftDirection:
         found = compare_curves(noisy, model)
         assert found.gap == pytest.approx(0.0, abs=1e-9)
         assert found.tracking_error > 0.01
+
+    def test_evenings_only_the_model_traded_are_counted(self) -> None:
+        """Half were missed, and the gap that left was blamed on the backtest."""
+        days = [date(2026, 9, 1) + timedelta(days=n) for n in range(24)]
+        model = {day: 100.0 + n for n, day in enumerate(days)}
+        paper = {day: 100.0 + 2 * n for n, day in enumerate(days) if n % 2 == 0}
+        report = compare_curves(paper, model)
+        assert report.missed == 11
+        told = format_report(report)
+        assert "evenings missed   : 11" in told
+        assert "pessimistic" not in told
 
     def test_the_worst_session_is_named(self) -> None:
         """A level shift from one session onward, so exactly one return differs
