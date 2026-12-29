@@ -37,7 +37,11 @@ from data.store.indices import IndexStore
 from data.store.panel import PanelStore
 from ops.schedule import FEEDS, MAX_CATCHUP_DAYS, Feed, Plan, plan_feed
 
-__all__ = ["Outcome", "held_sessions", "run", "run_plan"]
+__all__ = ["LATE_EXIT", "Outcome", "exit_code", "held_sessions", "run", "run_plan"]
+
+#: The prices landed and something else did not. The evening can trade, and a
+#: later attempt should still ask again. Not 2, which means a halt here.
+LATE_EXIT = 3
 
 #: Slower than a backfill's pacing. A daily run fetches a handful of sessions
 #: and has all evening to do it; there is nothing to gain by hurrying an
@@ -130,6 +134,14 @@ def run_plan(plan: Plan, lake: Path, pause: float) -> Outcome:
         return Outcome(plan, error=f"{type(exc).__name__}: {exc}")
 
     return Outcome(plan, fetched=ok, unavailable=failed)
+
+
+def exit_code(outcomes: list[Outcome]) -> int:
+    """0 when everything due arrived, 1 without prices, `LATE_EXIT` otherwise."""
+    stale = [o for o in outcomes if not o.ok]
+    if any(o.plan.feed.required for o in stale):
+        return 1
+    return LATE_EXIT if stale else 0
 
 
 def _report(outcomes: list[Outcome]) -> None:
@@ -375,9 +387,7 @@ def run(argv: list[str] | None = None) -> int:
     stale = [o for o in outcomes if not o.ok]
     if stale:
         print(f"\n  {len(stale)} feed(s) due but not ingested: {[o.plan.feed.name for o in stale]}")
-    if any(o.plan.feed.required for o in stale):
-        return 1
-    return 0
+    return exit_code(outcomes)
 
 
 if __name__ == "__main__":

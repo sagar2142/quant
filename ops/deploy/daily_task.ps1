@@ -161,16 +161,20 @@ $env:PYTHONUNBUFFERED = "1"
 & $python -m apps.cli.daily --events --alerts --pause 1.0 2>&1 |
     ForEach-Object { Write-Stream $_ }
 $code = $LASTEXITCODE
+$ingestCode = $code
 
-if ($code -eq 0) {
+# 3 is a file the simulation does not read. It waited for all of them, and a
+# futures file NSE posted late cost the account an evening it could have traded.
+if ($ingestCode -eq 0 -or $ingestCode -eq 3) {
     Write-Log "ok      ingest complete"
+    if ($ingestCode -eq 3) { Write-Log "WARN    a file not needed for trading is late; the next attempt asks again" }
 
     # The simulation runs here and nowhere else. It was also in the GitHub
     # workflow, which committed its book back to the repo -- two machines
     # trading one account produce two different books and a merge conflict on
     # the next pull, so there is exactly one owner and this is it.
     #
-    # Only after a clean ingest: a cycle on a stale panel would trade
+    # Only once the prices are in: a cycle on a stale panel would trade
     # yesterday's prices and record the result as today's.
     # THE PLANE IS PINNED FOR THIS STEP, and it is pinned rather than assumed.
     #
@@ -235,7 +239,7 @@ if ($code -eq 0) {
 } else {
     # Non-zero means a feed that was due went unfetched. Named rather than
     # swallowed: this is the line someone greps for when a screen looks stale.
-    Write-Log "FAILED  ingest exit $code -- a due feed went unfetched"
+    Write-Log "FAILED  ingest exit $code -- the prices did not arrive"
 }
 
 # Keep the tail. Cheap, and it runs after the write so a crash mid-ingest still
@@ -246,7 +250,8 @@ if (Test-Path $log) {
 }
 
 # 2 is a halt. Only a person clears one, so running again tonight cannot help.
-if ($code -eq 0 -or $code -eq 2) { Set-Content -Path $doneFile -Value (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
+# A late file is worth another attempt: the cycle sees it has already traded.
+if ($ingestCode -ne 3 -and ($code -eq 0 -or $code -eq 2)) { Set-Content -Path $doneFile -Value (Get-Date -Format "yyyy-MM-dd HH:mm:ss") }
 
 Stop-KeepAwake
 $mutex.ReleaseMutex()

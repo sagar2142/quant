@@ -9,7 +9,7 @@ import polars as pl
 import pytest
 
 from apps.cli import daily
-from apps.cli.daily import Outcome
+from apps.cli.daily import LATE_EXIT, Outcome
 from apps.cli.ingest_delivery import GIVE_UP_AFTER, RETRY_WAITS, fetch_range
 from core.clock import UTC, utc_now
 from data.feeds.nse_delivery import DeliveryFormatError, nse_delivery_url, parse_delivery
@@ -134,10 +134,11 @@ class TestTheEveningRun:
         monkeypatch.setattr(daily.ingest_holidays, "refresh", lambda _lake: True)
         return daily.run(["--only", name, "--lake", str(tmp_path)])
 
-    def test_it_does_not_hold_up_the_paper_cycle(self, monkeypatch, tmp_path):
-        """A non-zero exit skips the cycle. Research can wait a day; the
-        forward test cannot get the session back."""
-        assert self.run(monkeypatch, tmp_path, "delivery") == 0
+    @pytest.mark.parametrize("name", ["bse", "fo", "indices", "delivery"])
+    def test_a_late_file_does_not_hold_up_the_paper_cycle(self, monkeypatch, tmp_path, name):
+        """The cycle reads NSE's prices and none of these. NSE posting a futures
+        file late cost the account the evening of 29 December 2026."""
+        assert self.run(monkeypatch, tmp_path, name) == LATE_EXIT
 
     def test_prices_still_do(self, monkeypatch, tmp_path):
         assert self.run(monkeypatch, tmp_path, "nse") == 1
