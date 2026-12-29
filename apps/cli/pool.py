@@ -36,16 +36,16 @@ import os
 from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import lru_cache
-from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from core.instruments import Instrument, InstrumentId
+from apps.cli.panels import Panel
+from core.instruments import InstrumentId
 from ops.hardware import Hardware, WorkerPlan, detect, plan_workers
 
 __all__ = ["JobSpec", "Workload", "auto_workers", "run_jobs", "worker_plan"]
@@ -54,6 +54,9 @@ __all__ = ["JobSpec", "Workload", "auto_workers", "run_jobs", "worker_plan"]
 #: on Windows is a fresh interpreter and a re-import of polars, which is most
 #: of a second before any work happens.
 MIN_JOBS_FOR_POOL = 4
+
+#: Each worker holds the prices twice: as traded, and with splits taken out.
+_FRAMES = 2
 
 #: Polars reads this at import to size its thread pool.
 _POLARS_THREADS = "POLARS_MAX_THREADS"
@@ -124,25 +127,25 @@ class JobSpec:
 #: only thing a `ProcessPoolExecutor` initializer can leave behind, and because
 #: the alternative — shipping the panel with every job — would send 175MB
 #: across the boundary sixty-eight times.
-_PANEL: Any = None
+_PANEL: Panel | None = None
 _SCORES: pl.DataFrame | None = None
 
 
 def _initialise(
-    history_ipc: bytes,
-    instruments: dict[InstrumentId, Instrument],
-    universe: tuple[InstrumentId, ...],
-    scores_ipc: bytes | None,
+    history_ipc: bytes, prices_ipc: bytes | None, rest: Panel, scores_ipc: bytes | None
 ) -> None:
-    """Rebuild the panel inside a worker, once."""
+    """Rebuild the panel inside a worker, once.
+
+    Args:
+        rest: The panel without its two frames, which travel as Arrow.
+    """
     global _PANEL, _SCORES  # noqa: PLW0603 - the only channel an initializer has
 
-    from apps.cli.runs import Panel  # noqa: PLC0415 - worker-side import
-
-    _PANEL = Panel(
+    prices = None if prices_ipc is None else pl.read_ipc(io.BytesIO(prices_ipc))
+    _PANEL = replace(
+        rest,
         history=pl.read_ipc(io.BytesIO(history_ipc)),
-        instruments=instruments,
-        universe=universe,
+        shown=replace(rest.shown, prices=prices),
     )
     _SCORES = None if scores_ipc is None else pl.read_ipc(io.BytesIO(scores_ipc))
 
@@ -154,12 +157,11 @@ def _execute(job: JobSpec) -> list[float]:
     numpy array of a few thousand floats buys nothing over the list while
     making the payload's dtype another thing that has to match.
     """
-    from dataclasses import replace  # noqa: PLC0415 - worker-side
-
     from apps.cli.runs import run_factor, run_one, run_strategy  # noqa: PLC0415 - worker-side
     from quant.strategies.baselines import RandomEntry  # noqa: PLC0415
 
-    panel = replace(_PANEL, universe=job.universe)
+    assert _PANEL is not None, "a worker is given its panel before its jobs"
+    panel = _PANEL if job.universe == _PANEL.universe else _PANEL.only(job.universe)
     cost = Decimal(job.cost_multiple)
 
     if job.kind == "momentum":
@@ -187,14 +189,11 @@ def _execute(job: JobSpec) -> list[float]:
 class Workload:
     """What every job in a batch shares. Sent to each worker once.
 
-    Grouped rather than passed alongside: these four travel together, and a
-    worker that received three of them would be running against a panel the
-    parent did not mean.
+    The panel whole and not its parts: a worker that received some of them
+    would be running against a market the parent did not mean.
     """
 
-    history: pl.DataFrame
-    instruments: dict[InstrumentId, Instrument]
-    universe: tuple[InstrumentId, ...]
+    panel: Panel
     #: Precomputed factor scores, for factor runs. Computed in the parent so
     #: every worker judges the same signal rather than each recomputing one.
     scores: pl.DataFrame | None = None
@@ -219,15 +218,13 @@ def run_jobs(
     # of the frame's buffers, which is what a second process pays for it.
     plan = worker_plan(
         len(jobs),
-        per_worker_bytes=int(shared.history.estimated_size()),
+        per_worker_bytes=int(shared.panel.history.estimated_size()) * _FRAMES,
         requested=workers,
     )
     if not plan.parallel:
         return _sequential(jobs, shared)
     chosen = plan.workers
 
-    history_ipc = _to_ipc(shared.history)
-    scores_ipc = None if shared.scores is None else _to_ipc(shared.scores)
     try:
         with (
             _no_main_reimport(),
@@ -235,7 +232,7 @@ def run_jobs(
             ProcessPoolExecutor(
                 max_workers=chosen,
                 initializer=_initialise,
-                initargs=(history_ipc, shared.instruments, shared.universe, scores_ipc),
+                initargs=_to_send(shared),
             ) as pool,
         ):
             # `map` yields in submission order regardless of completion order,
@@ -251,12 +248,7 @@ def run_jobs(
 
 def _sequential(jobs: Sequence[JobSpec], shared: Workload) -> list[npt.NDArray[np.float64]]:
     """The same jobs, in this process. The fallback and the reference."""
-    _initialise(
-        _to_ipc(shared.history),
-        shared.instruments,
-        shared.universe,
-        None if shared.scores is None else _to_ipc(shared.scores),
-    )
+    _initialise(*_to_send(shared))
     return [np.asarray(_execute(job), dtype=np.float64) for job in jobs]
 
 
@@ -331,6 +323,19 @@ def _bounded_child_threads(workers: int) -> Iterator[None]:
             os.environ.pop(_POLARS_THREADS, None)
         else:
             os.environ[_POLARS_THREADS] = previous
+
+
+def _to_send(shared: Workload) -> tuple[bytes, bytes | None, Panel, bytes | None]:
+    """What `_initialise` takes, with the frames out of the part that is pickled."""
+    panel = shared.panel
+    prices = panel.shown.prices
+    rest = replace(panel, history=pl.DataFrame(), shown=replace(panel.shown, prices=None))
+    return (
+        _to_ipc(panel.history),
+        None if prices is None else _to_ipc(prices),
+        rest,
+        None if shared.scores is None else _to_ipc(shared.scores),
+    )
 
 
 def _to_ipc(frame: pl.DataFrame) -> bytes:

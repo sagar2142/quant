@@ -250,11 +250,11 @@ def resolve_one(
 
     sizing = next((v for k, v in SIZING_BY.items() if statement.startswith(k)), None)
     if sizing is not None:
-        return run_sizing_study(history, sizing, args)
+        return run_sizing_study(history, sizing)
 
     cadence = next((v for k, v in CADENCE_BY.items() if statement.startswith(k)), None)
     if cadence is not None:
-        return run_cadence_study(history, *cadence, success, kill, args)
+        return run_cadence_study(history, *cadence, success, kill)
 
     study = next((v for k, v in STUDIED_BY.items() if statement.startswith(k)), None)
     if study is None:

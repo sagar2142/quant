@@ -32,7 +32,7 @@ start. To reapply from scratch: `docker compose down -v; docker compose up -d po
 # safe to re-run and safe to interrupt — a multi-year backfill resumes for free.
 .\.venv\Scripts\python.exe -m apps.cli.ingest_nse --start 2019-01-01
 
-# Backtest the ingested panel (corporate actions on by default)
+# Backtest the ingested panel (dividends downloaded by default)
 .\.venv\Scripts\python.exe -m apps.cli.backtest --strategy momentum --top 30
 
 # The validation gauntlet. Expect rejection — that is the system working.

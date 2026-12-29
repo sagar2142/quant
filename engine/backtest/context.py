@@ -15,6 +15,7 @@ import polars as pl
 
 from core.instruments import Instrument, InstrumentId
 from data.corpactions.actions import CorporateActionBook
+from data.universe.moving import MovingList
 from engine.accounting import Portfolio
 from engine.backtest.fills import FillModel
 from engine.costs.borrow import BorrowModel
@@ -26,6 +27,7 @@ __all__ = [
     "BacktestResult",
     "MarketModel",
     "RunState",
+    "Shown",
     "validate_history",
 ]
 
@@ -83,6 +85,22 @@ class BacktestConfig:
     #: Cash held back when sizing buys, covering fees and the gap between the
     #: decision price and the fill price.
     cost_headroom: Decimal = Decimal("0.005")
+
+
+@dataclass(frozen=True)
+class Shown:
+    """What a strategy sees, where that is not simply what the account trades.
+
+    Attributes:
+        prices: The same rows as the history with splits taken out. None shows
+            the history itself.
+        members: The list as it stood at each decision. None offers the whole
+            universe throughout, which for a list chosen at the end of the
+            period hands the strategy the shares that later became popular.
+    """
+
+    prices: pl.DataFrame | None = None
+    members: MovingList | None = None
 
 
 @dataclass

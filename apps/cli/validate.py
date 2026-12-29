@@ -29,15 +29,14 @@ from decimal import Decimal
 
 import polars as pl
 
-from apps.cli.backtest import build_universe, load_panel, nse_instrument
+from apps.cli.backtest import load_panel
+from apps.cli.panels import Panel, build_panel
 from apps.cli.resolve import unlocked
-from apps.cli.resolve_studies import CADENCE_WINDOWS
 from apps.cli.runners import build_runners, sweep_configurations
 from apps.cli.runs import (
     MOMENTUM_TOP_FRACTION,
     NSE_SESSIONS,
     SEED,
-    Panel,
     SweepTooShortError,
     build_market,
 )
@@ -60,7 +59,6 @@ __all__ = [
     "strategy_name_for",
 ]
 from core.config import settings
-from core.instruments import InstrumentId
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
 from engine.backtest import BacktestConfig, BacktestEngine
@@ -165,25 +163,20 @@ def load_market(args: argparse.Namespace) -> tuple[Panel, list[float]] | None:
     if registered:
         history = unlocked(history)
         print("registered hypothesis: the locked final year is left out")
-    universe = build_universe(store, args.top, CADENCE_WINDOWS["val"][1] if registered else None)
-    if not universe:
-        print("universe is empty — ingest more sessions")
-        return None
-
     if args.sessions:
-        # Trailing window. The universe is still built from the whole panel, so
-        # membership stays point-in-time correct; only the tested span shrinks.
         recent = history["event_time"].unique().sort().tail(args.sessions)
         history = history.filter(pl.col("event_time").is_in(recent.implode()))
 
-    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
-    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in universe}
-    panel = Panel(history=history, instruments=instruments, universe=universe)
+    panel = build_panel(history, args.top)
+    if panel is None:
+        print("universe is empty — ingest more sessions")
+        return None
 
     sessions = history["event_time"].n_unique()
     runs = len(sweep_configurations()) + args.dropout_samples + args.placebo_samples + 3
     print(
-        f"{runs} backtests over {sessions:,} sessions x {len(universe)} names. "
+        f"{runs} backtests over {sessions:,} sessions, {panel.choices} most traded in each "
+        f"({len(panel.universe)} shares in all). "
         "Reduce with --sessions, --dropout-samples, --placebo-samples."
     )
 
@@ -191,10 +184,10 @@ def load_market(args: argparse.Namespace) -> tuple[Panel, list[float]] | None:
         strategy=CrossSectionalMomentum(
             lookback_bars=args.lookback, skip_bars=args.skip, top_fraction=MOMENTUM_TOP_FRACTION
         ),
-        market=build_market(instruments),
+        market=build_market(panel),
         config=BacktestConfig(initial_cash=Decimal(1_000_000)),
     )
-    result = engine.run(history, universe=universe)
+    result = engine.run(panel.history, universe=panel.universe, shown=panel.shown)
     equity = [float(v) for v in result.equity_curve["equity"].to_list()]
     return panel, equity
 
@@ -288,7 +281,9 @@ def run(argv: list[str] | None = None) -> int:
     panel, _equity = market
 
     runners_label = build_runners(panel, args).label
-    print(f"assembling gauntlet inputs for {runners_label} over {len(panel.universe)} NSE names...")
+    print(
+        f"assembling gauntlet inputs for {runners_label} over {panel.choices} NSE names a session..."
+    )
 
     runners = build_runners(panel, args)
     baseline = runners.once(panel, Decimal(1))

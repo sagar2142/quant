@@ -116,8 +116,8 @@ def _backtest(request: BacktestRequest, report: Progress) -> dict[str, Any]:
     import polars as pl  # noqa: PLC0415
 
     from apps.cli import backtest as cli  # noqa: PLC0415 - heavy, and only needed here
+    from apps.cli.panels import build_panel, with_dividends  # noqa: PLC0415
     from core.config import settings  # noqa: PLC0415
-    from core.instruments import InstrumentId  # noqa: PLC0415
     from data.store.panel import PanelStore  # noqa: PLC0415
     from engine.backtest import (  # noqa: PLC0415
         BacktestConfig,
@@ -135,13 +135,10 @@ def _backtest(request: BacktestRequest, report: Progress) -> dict[str, Any]:
     if history.is_empty():
         raise ValueError(f"the {request.venue} panel is empty — ingest sessions first")
 
-    report(f"building a {request.top}-name universe")
-    universe = cli.build_universe(store, request.top)
-    if not universe:
+    report(f"finding the {request.top} most traded of every session")
+    panel = build_panel(history, request.top)
+    if panel is None:
         raise ValueError("universe is empty — ingest more sessions, or lower `top`")
-
-    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
-    instruments = {InstrumentId(i): cli.nse_instrument(i, symbols.get(i, i)) for i in universe}
 
     strategy = cli.build_strategy(
         argparse.Namespace(
@@ -157,26 +154,26 @@ def _backtest(request: BacktestRequest, report: Progress) -> dict[str, Any]:
     base_costs = NseEquityCostModel()
     costs = base_costs if multiple == 1 else ScaledCostModel(base_costs, multiple)
 
-    # The CLI prints its corporate-action coverage; captured rather than
-    # dropped, because "which names ran unadjusted" is the difference between
-    # a real drawdown and a split misread as one (§9).
-    report("loading corporate actions" if request.actions else "running")
+    # The CLI prints which names it found dividends for; captured rather than
+    # dropped, so the result can say which had none credited.
+    report("loading dividends" if request.actions else "running")
     buffer = io.StringIO()
     with contextlib.redirect_stdout(buffer):
-        actions = cli.load_actions(instruments, symbols, enabled=request.actions)
+        dividends = cli.load_actions(panel.instruments, panel.symbols, enabled=request.actions)
+    panel = with_dividends(panel, dividends)
 
-    report(f"simulating {len(universe)} names")
+    report(f"simulating {panel.choices} names a session, {len(panel.universe)} in all")
     engine = BacktestEngine(
         strategy=strategy,
         market=MarketModel(
             cost_model=costs,
             fill_model=NextOpenFill(costs),
-            instruments=instruments,
-            actions=actions,
+            instruments=panel.instruments,
+            actions=panel.actions,
         ),
         config=BacktestConfig(initial_cash=Decimal(str(request.cash))),
     )
-    result = engine.run(history, universe=universe)
+    result = engine.run(panel.history, universe=panel.universe, shown=panel.shown)
 
     curve = result.equity_curve
     if curve.is_empty():
@@ -200,7 +197,7 @@ def _backtest(request: BacktestRequest, report: Progress) -> dict[str, Any]:
         "cost_model": costs.name,
         "cost_multiple": float(multiple),
         "venue": request.venue,
-        "universe": len(universe),
+        "universe": panel.choices,
         "sessions": result.bars_processed,
         "start": str(curve["event_time"][0]),
         "end": str(curve["event_time"][-1]),

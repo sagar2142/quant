@@ -161,10 +161,10 @@ python -m apps.cli.resolve --commit
 Run it without `--commit` first. Committing writes verdicts against the
 criteria registered beforehand, and that is the whole point of registering them.
 
-`backtest` and `validate` choose their shares once, from the newest session they
-may see, and trade that list from the start. That favours anything that buys past
-winners, because the list already contains the shares that later became popular.
-`ranking` chooses the list again every session, as the evening run does.
+Every backtest chooses its list of shares again each session, from what was known
+that evening, and ranks on prices with splits taken out. Results from before
+29 December 2026 did neither, and are too good: the evening algorithm showed
++18.5% a year to June 2025 and really made +4.6%.
 
 ---
 

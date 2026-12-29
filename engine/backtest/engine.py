@@ -14,9 +14,15 @@ is no code path by which the decision bar's prices can reach the fill, so the
 commonest source of fake backtest profit (§7.6) is unreachable rather than
 merely discouraged.
 
-**Corporate actions apply to positions**, on their ex-date, before valuation —
-a split multiplies your share count and halves your average price, exactly as
-it does to a real holding (`data.corpactions`).
+**Corporate actions apply to positions**, overnight — after the last session at
+the old price is valued and decided on, and before anything fills at the new
+one. A split multiplies your share count and halves your average price, exactly
+as it does to a real holding (`data.corpactions`), and does the same to an order
+sized the evening before.
+
+**The strategy may be shown other prices than the account trades at.** A rule
+that ranks on past return has to read prices with splits taken out, and an
+order has to pay what the share cost that day. `Shown` carries the first.
 
 **Determinism.** No wall-clock reads, no unseeded randomness, no dict-ordering
 dependence. Two runs over the same data version with the same spec produce
@@ -34,18 +40,20 @@ import polars as pl
 
 from core.clock import as_decision_time
 from core.instruments import Instrument, InstrumentId
-from data.corpactions.actions import ActionType, CorporateActionBook
+from data.corpactions.actions import CorporateActionBook
 from engine.accounting import Portfolio
 from engine.backtest.context import (
     BacktestConfig,
     BacktestResult,
     MarketModel,
     RunState,
+    Shown,
     validate_history,
 )
 from engine.backtest.execution import execute_order
 from engine.backtest.fills import FillModel
 from engine.backtest.ledger import equity_row, marks_from, safe_equity
+from engine.backtest.overnight import apply_overnight, in_new_shares
 from engine.backtest.sizing import OrderPlanner, SizingConfig
 from engine.backtest.slices import (
     rows_by_instrument,
@@ -105,6 +113,7 @@ class BacktestEngine:
         self,
         history: pl.DataFrame,
         universe: tuple[InstrumentId, ...] | None = None,
+        shown: Shown | None = None,
     ) -> BacktestResult:
         """Replay `history` bar by bar.
 
@@ -112,6 +121,9 @@ class BacktestEngine:
             history: Long format — event_time, receive_time, instrument_id,
                 open, high, low, close, volume.
             universe: Tradable names. Defaults to everything in `history`.
+                Where the list moves, everything that was ever on it.
+            shown: What the strategy sees when it is not simply `history` and
+                `universe`: prices with splits taken out, a list that changes.
 
         Raises:
             ValueError: if required columns are missing or history is empty.
@@ -122,6 +134,10 @@ class BacktestEngine:
 
         if universe is None:
             universe = tuple(sorted(history["instrument_id"].unique().to_list()))
+        shown = shown or Shown()
+        seen = (
+            history if shown.prices is None else shown.prices.sort(["event_time", "instrument_id"])
+        )
 
         portfolio = Portfolio(
             cash=self.config.initial_cash,
@@ -136,7 +152,6 @@ class BacktestEngine:
         )
 
         state = RunState(portfolio=portfolio, result=result)
-        lookback = self.strategy.spec.lookback
 
         # Cumulative last-seen close per name. Valuation reads THIS, never the
         # single session's cross-section: a held name that stops trading — a
@@ -146,20 +161,16 @@ class BacktestEngine:
         # curve and re-books it the day the mistake is noticed.
         last_marks: dict[InstrumentId, Decimal] = {}
 
-        # Split once for the whole run. `MarketView.series` is called once per
-        # name per bar, and filtering the full frame each time made a backtest
-        # quadratic in its own length — 78% of the runtime was polars `collect`.
-        # The partition is unfiltered; each view applies its own cutoff.
-        partition = partition_by_instrument(history, only=universe)
+        # Split once for the whole run: filtering the full frame per name per
+        # bar made a backtest quadratic in its own length. The partition is
+        # unfiltered; each view applies its own cutoff.
+        partition = partition_by_instrument(seen, only=universe)
 
         # Row boundaries per session, and the prefix each decision can see.
         #
-        # `_marks`, the execution slice and `_build_view` each used to filter
-        # the entire frame on every bar, so the engine stayed quadratic after
-        # the partition fixed the strategy's half. Over 1,891 sessions those
-        # three scans were most of the runtime. The frame is sorted by
-        # event_time, so a session is a contiguous slice and binary search
-        # finds it; nothing about what a strategy can observe changes.
+        # The frame is sorted by event_time, so a session is a contiguous slice
+        # and binary search finds it, where a filter scanned the whole frame on
+        # every bar. Nothing about what a strategy can observe changes.
         # Marks are cut from a universe-filtered copy, not from the whole
         # panel. Everything that reads them — valuation, borrow, sizing — is
         # scoped to names the book can hold, so converting the other two
@@ -169,7 +180,7 @@ class BacktestEngine:
         # its tradable set for context.
         tradable = history.filter(pl.col("instrument_id").is_in(list(universe)))
         sessions = session_bounds(tradable, timestamps)
-        visible = visible_prefix(history, timestamps)
+        visible = visible_prefix(seen, timestamps)
 
         # The last close *observable* at each decision point, folded forward
         # one prefix at a time.
@@ -193,8 +204,6 @@ class BacktestEngine:
             decision_ts = timestamps[index]
             execution_ts = timestamps[index + 1]
             result.bars_processed += 1
-
-            self._apply_corporate_actions(portfolio, decision_ts, execution_ts)
 
             marks = marks_from(sessions[index])
             last_marks.update(marks)
@@ -229,21 +238,14 @@ class BacktestEngine:
             # loss on the bar *preceding* the trade. The fill now lands in the
             # row for T+1, valued at T+1's close, where it happened.
             state.equity.append(equity_row(decision_ts, portfolio, last_marks))
-            if index + 1 < lookback:
-                continue
-
-            # Between rebalances the book is held, not re-decided. Skipping
-            # the strategy entirely rather than planning and discarding: a
-            # threshold-filtered no-op still pays the planner's rounding, and
-            # over a long run those add up to a position the signal never
-            # asked for.
-            if (index - lookback) % max(1, self.config.rebalance_every) != 0:
+            if not self._decides_on(index):
+                apply_overnight(self.actions, portfolio, last_marks, (decision_ts, execution_ts))
                 continue
 
             view = self._build_view(
-                history,
+                seen,
                 decision_ts,
-                universe,
+                universe if shown.members is None else shown.members.at(decision_ts),
                 partition,
                 prefix=visible[index] if visible else None,
                 # A copy, so a strategy that mutates what it is handed cannot
@@ -259,6 +261,13 @@ class BacktestEngine:
             # close would be an order at a price that does not exist.
             orders = self.planner.plan(portfolio, targets.weights, marks, equity)
             result.orders_generated += len(orders)
+            rebased = apply_overnight(
+                self.actions,
+                portfolio,
+                last_marks,
+                (decision_ts, execution_ts),
+                ordered=[name for name, _ in orders],
+            )
 
             # One index for the whole execution bar rather than a filter per
             # order. Built only when there are orders to fill.
@@ -268,7 +277,7 @@ class BacktestEngine:
                     self,
                     state,
                     instrument_id,
-                    quantity,
+                    in_new_shares(quantity, rebased.get(instrument_id)),
                     execution_rows.get(instrument_id),
                     execution_ts,
                 ):
@@ -287,6 +296,19 @@ class BacktestEngine:
         return result
 
     # ── internals ───────────────────────────────────────────────────────────
+
+    def _decides_on(self, index: int) -> bool:
+        """Whether the book is re-decided on this bar or only held.
+
+        The strategy is skipped entirely between rebalances, not run and
+        discarded: a threshold-filtered no-op still pays the planner's
+        rounding, and over a long run those add up to a position the signal
+        never asked for.
+        """
+        lookback = self.strategy.spec.lookback
+        if index + 1 < lookback:
+            return False
+        return (index - lookback) % max(1, self.config.rebalance_every) == 0
 
     def _build_view(  # noqa: PLR0913, PLR0917 - a decision point is its inputs
         self,
@@ -354,14 +376,3 @@ class BacktestEngine:
         charge = self.market.borrow.session_charge(shorts)
         if charge > 0:
             portfolio.apply_funding(charge)
-
-    def _apply_corporate_actions(
-        self, portfolio: Portfolio, previous_ts: datetime, current_ts: datetime
-    ) -> None:
-        """Apply anything with an ex-date in (previous, current]."""
-        for instrument_id in list(portfolio.open_positions()):
-            for action in self.actions.effective_between(instrument_id, previous_ts, current_ts):
-                if action.action_type.changes_share_count:
-                    portfolio.apply_split(instrument_id, action.ratio)
-                elif action.action_type is ActionType.DIVIDEND:
-                    portfolio.apply_dividend(instrument_id, action.cash_per_share)

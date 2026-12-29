@@ -20,6 +20,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from apps.cli.panels import Panel
 from apps.cli.resolve import (
     MIN_T_STAT,
     TESTED_BY,
@@ -221,42 +222,37 @@ class TestTheLockedYearStaysLocked:
         class Engine:
             def __init__(self, **_: object) -> None: ...
 
-            def run(self, frame: pl.DataFrame, universe: object) -> argparse.Namespace:
-                assert universe == ("X:A",)
+            def run(self, frame: pl.DataFrame, **_: object) -> argparse.Namespace:
                 asked.append(frame["event_time"].max())
                 return argparse.Namespace(equity_curve=pl.DataFrame({"equity": [1.0]}))
 
-        def universe(_store: object, _top: int, until: object) -> tuple[str]:
-            asked.append(until)
-            return ("X:A",)
+        def panel(frame: pl.DataFrame, _top: int) -> Panel:
+            asked.append(frame["event_time"].max())
+            return Panel(history=frame, instruments={}, universe=("X:A",))
 
         monkeypatch.setattr(validate, "load_panel", lambda _: history)
-        monkeypatch.setattr(validate, "build_universe", universe)
+        monkeypatch.setattr(validate, "build_panel", panel)
         monkeypatch.setattr(validate, "BacktestEngine", Engine)
         args = validate.parse_args([])
         args.hypothesis = hypothesis
         assert validate.load_market(args) is not None
-        assert asked == [date(2025, 6, 30) if hypothesis else None, days[last_seen]]
+        assert asked == [days[last_seen], days[last_seen]]
 
 
 class TestSizing:
     """Is the scaled book judged on both things it promised?"""
-
-    ARGS = argparse.Namespace(lake=None, venue="NSE")
 
     @pytest.fixture
     def study(self, monkeypatch):
         from apps.cli import resolve_studies
 
         days = [datetime(2020, 1, 1) + timedelta(days=n) for n in range(300)]
-        monkeypatch.setattr(resolve_studies, "cadence_panel", lambda *_: object())
+        monkeypatch.setattr(resolve_studies, "build_panel", lambda *_: object())
 
         def run(plain, scaled):
             books = iter((np.array(plain), np.array(scaled)))
             monkeypatch.setattr(resolve_studies, "run_strategy", lambda *_: next(books))
-            return resolve_studies.run_sizing_study(
-                pl.DataFrame({"event_time": days}), "dev", self.ARGS
-            )
+            return resolve_studies.run_sizing_study(pl.DataFrame({"event_time": days}), "dev")
 
         return run
 
@@ -280,9 +276,9 @@ class TestSizing:
     def test_too_short_a_window_settles_nothing(self, monkeypatch):
         from apps.cli import resolve_studies
 
-        monkeypatch.setattr(resolve_studies, "cadence_panel", lambda *_: object())
+        monkeypatch.setattr(resolve_studies, "build_panel", lambda *_: object())
         frame = pl.DataFrame({"event_time": [datetime(2020, 1, 1)]})
-        verdict = resolve_studies.run_sizing_study(frame, "dev", self.ARGS)
+        verdict = resolve_studies.run_sizing_study(frame, "dev")
         assert verdict.status is HypothesisStatus.OPEN
 
 

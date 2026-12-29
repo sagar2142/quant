@@ -12,14 +12,15 @@ splitting them only creates an import cycle.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from decimal import Decimal
 
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
-from core.instruments import Instrument, InstrumentId
+from apps.cli.panels import Panel
+from core.instruments import InstrumentId
 from engine.backtest import BacktestConfig, BacktestEngine, MarketModel, NextOpenFill
 from engine.costs.india import NseEquityCostModel
 from engine.costs.model import ScaledCostModel
@@ -89,22 +90,15 @@ class SweepTooShortError(RuntimeError):
         )
 
 
-def build_market(
-    instruments: dict[InstrumentId, Instrument], cost_multiple: Decimal = Decimal(1)
-) -> MarketModel:
+def build_market(panel: Panel, cost_multiple: Decimal = Decimal(1)) -> MarketModel:
     base = NseEquityCostModel()
     costs = base if cost_multiple == 1 else ScaledCostModel(base, cost_multiple)
-    return MarketModel(cost_model=costs, fill_model=NextOpenFill(costs), instruments=instruments)
-
-
-@dataclass(frozen=True)
-class Panel:
-    """The three things that never vary across a sweep, grouped so they do not
-    have to be threaded through every call individually (§14.2)."""
-
-    history: pl.DataFrame
-    instruments: dict[InstrumentId, Instrument]
-    universe: tuple[InstrumentId, ...]
+    return MarketModel(
+        cost_model=costs,
+        fill_model=NextOpenFill(costs),
+        instruments=panel.instruments,
+        actions=panel.actions,
+    )
 
 
 def run_strategy(
@@ -113,10 +107,10 @@ def run_strategy(
     """Per-bar return series for one strategy over one panel."""
     engine = BacktestEngine(
         strategy=strategy,
-        market=build_market(panel.instruments, cost_multiple),
+        market=build_market(panel, cost_multiple),
         config=BacktestConfig(initial_cash=Decimal(1_000_000)),
     )
-    result = engine.run(panel.history, universe=panel.universe)
+    result = engine.run(panel.history, universe=panel.universe, shown=panel.shown)
     if result.equity_curve.is_empty():
         return np.array([], dtype=np.float64)
     return returns_from_equity(result.equity_curve["equity"].to_list())
@@ -165,10 +159,10 @@ def run_cadence(panel: Panel, lookback: int, skip: int, every: int) -> CadenceRe
         strategy=CrossSectionalMomentum(
             lookback_bars=lookback, skip_bars=skip, top_fraction=MOMENTUM_TOP_FRACTION
         ),
-        market=build_market(panel.instruments),
+        market=build_market(panel),
         config=BacktestConfig(initial_cash=Decimal(1_000_000), rebalance_every=every),
     )
-    result = engine.run(panel.history, universe=panel.universe)
+    result = engine.run(panel.history, universe=panel.universe, shown=panel.shown)
     if result.equity_curve.is_empty():
         return CadenceResult(np.array([], dtype=np.float64), Decimal(0), 0)
     return CadenceResult(
@@ -187,7 +181,7 @@ def dropout_runner(panel: Panel, lookback: int, skip: int) -> UniverseRunner:
     """
 
     def run(universe: tuple[InstrumentId, ...]) -> npt.NDArray[np.float64]:
-        return run_one(replace(panel, universe=universe), lookback, skip)
+        return run_one(panel.only(universe), lookback, skip)
 
     return run
 
@@ -201,7 +195,7 @@ def placebo_runner(panel: Panel, lookback: int) -> SeededRunner:
     difference in performance is the signal's contribution, which is exactly the
     quantity test 10 is trying to measure.
     """
-    n_names = max(1, int(len(panel.universe) * float(MOMENTUM_TOP_FRACTION)))
+    n_names = max(1, int(panel.choices * float(MOMENTUM_TOP_FRACTION)))
 
     def run(seed: int) -> npt.NDArray[np.float64]:
         return run_strategy(
@@ -236,8 +230,16 @@ def factor_scores(panel: Panel, factor: Factor, sessions: int) -> pl.DataFrame:
     `SignalStrategy` refuses a panel carrying one and is right to: those are
     the future, and a backtest handed them would be reading the answer. The
     guard caught exactly that when this function first passed them through.
+
+    No size filter: the list already applies one, as of each evening. The
+    factor's own takes the median over the whole span, which drops a share for
+    being small in years it was not on the list.
     """
-    scored = build_factor(panel.history, FactorSpec(factor, window=sessions), (1,))
+    history = panel.history
+    if "listed_as" in history.columns:
+        # Filings are under the identifier the share had at the time.
+        history = history.with_columns(pl.col("listed_as").alias("instrument_id"))
+    scored = build_factor(history, FactorSpec(factor, min_adv=0, window=sessions), (1,))
     if scored.is_empty():
         # Selected even when empty. Returning the raw frame handed an empty
         # panel that still carried `fwd_1` to `SignalStrategy`, which refused it
@@ -267,7 +269,7 @@ def factor_dropout_runner(
     """The factor equivalent of `dropout_runner` — test 8."""
 
     def run(universe: tuple[InstrumentId, ...]) -> npt.NDArray[np.float64]:
-        return run_factor(replace(panel, universe=universe), scores, top_fraction)
+        return run_factor(panel.only(universe), scores, top_fraction)
 
     return run
 
@@ -278,7 +280,7 @@ def factor_placebo_runner(panel: Panel, top_fraction: Decimal, lookback: int) ->
     Matched to the factor strategy's concentration rather than momentum's, so
     the comparison isolates the signal rather than the position count.
     """
-    n_names = max(1, int(len(panel.universe) * float(top_fraction)))
+    n_names = max(1, int(panel.choices * float(top_fraction)))
 
     def run(seed: int) -> npt.NDArray[np.float64]:
         return run_strategy(

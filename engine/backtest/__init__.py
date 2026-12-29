@@ -4,6 +4,7 @@ from engine.backtest.context import (
     BacktestConfig,
     BacktestResult,
     MarketModel,
+    Shown,
 )
 from engine.backtest.engine import BacktestEngine
 from engine.backtest.fills import (
@@ -28,5 +29,6 @@ __all__ = [
     "NextVwapFill",
     "NoLiquidityError",
     "OrderPlanner",
+    "Shown",
     "SizingConfig",
 ]

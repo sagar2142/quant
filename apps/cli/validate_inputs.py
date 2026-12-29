@@ -19,21 +19,20 @@ from __future__ import annotations
 
 import argparse
 import uuid
-from dataclasses import replace
 from decimal import Decimal
 
 import numpy as np
 import numpy.typing as npt
 
+from apps.cli.panels import Panel, build_panel
 from apps.cli.pool import JobSpec, Workload, auto_workers, run_jobs
-from apps.cli.runners import Runners, sweep_configurations
+from apps.cli.runners import Runners, build_runners, sweep_configurations
 from apps.cli.runs import (
     COMPARE_FRACTION,
     MOMENTUM_TOP_FRACTION,
     NSE_SESSIONS,
     SEED,
     SWEEP_TOP_FRACTION,
-    Panel,
     SweepTooShortError,
     corrupt_future,
     factor_scores,
@@ -177,10 +176,23 @@ def _sweep_jobs(
     ]
 
 
-def _placebo_n_names(args: argparse.Namespace, universe: tuple[InstrumentId, ...]) -> int:
+def _placebo_n_names(args: argparse.Namespace, choices: int) -> int:
     """How many names the control holds — matched to the strategy under test."""
     fraction = float(args.top_fraction) if args.factor else float(MOMENTUM_TOP_FRACTION)
-    return max(1, int(len(universe) * fraction))
+    return max(1, int(choices * fraction))
+
+
+def _run_on_a_changed_future(panel: Panel, args: argparse.Namespace) -> npt.NDArray[np.float64]:
+    """The same strategy, in a market whose later prices are different.
+
+    Everything is worked out again from the changed prices: the list, the
+    splits and a factor's scores. Changing the prices alone would leave those
+    as they were, and a list that knew the future would pass.
+    """
+    changed = build_panel(corrupt_future(panel.history), panel.choices)
+    if changed is None:
+        return np.array([], dtype=np.float64)
+    return build_runners(changed, args).once(changed, Decimal(1))
 
 
 def assemble_inputs(
@@ -196,8 +208,7 @@ def assemble_inputs(
     neighbourhood from a second sweep would risk plotting a different sweep
     than the one that was judged.
     """
-    history = panel.history
-    corrupted = runners.once(replace(panel, history=corrupt_future(history)), Decimal(1))
+    corrupted = _run_on_a_changed_future(panel, args)
     size = int(min(baseline.size, corrupted.size) * COMPARE_FRACTION)
     shuffled = np.concatenate([corrupted[:size], baseline[size:]])
 
@@ -206,9 +217,7 @@ def assemble_inputs(
     # together so the pool is started once rather than three times, and the
     # results are sliced back apart in submission order.
     shared = Workload(
-        history=history,
-        instruments=panel.instruments,
-        universe=panel.universe,
+        panel=panel,
         scores=factor_scores(panel, Factor(args.factor), args.sessions) if args.factor else None,
     )
     sweep_plan = _sweep_jobs(args, panel.universe)
@@ -219,7 +228,7 @@ def assemble_inputs(
     seeds = placebo_seeds(
         SamplingSpec(seed=SEED, samples=args.placebo_samples, periods_per_year=NSE_SESSIONS)
     )
-    n_names = _placebo_n_names(args, panel.universe)
+    n_names = _placebo_n_names(args, panel.choices)
 
     jobs = (
         [job for _, job in sweep_plan]
@@ -277,7 +286,7 @@ def assemble_inputs(
     placebo = sharpes_from(placebo_returns, placebo_spec)
     print(f"placebo: {placebo.size}/{len(seeds)} random-entry runs scored")
 
-    market = market_proxy(history, panel.universe)
+    market = market_proxy(panel.signals, panel.universe)
     regimes = regime_slices(baseline, market["market_return"].to_numpy())
     print(f"regimes found: {', '.join(sorted(regimes)) if regimes else 'none — sample too short'}")
 

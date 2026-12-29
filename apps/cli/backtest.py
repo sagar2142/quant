@@ -7,6 +7,10 @@ Runs against the NSE panel ingested by `apps.cli.ingest_nse`. `--cost-multiple`
 runs gauntlet check 7 (§5.4): a strategy that dies at 3x modelled costs was
 never viable.
 
+**The list is chosen again every session**, from what was known that evening,
+and the strategy ranks on prices with splits taken out. Both come from
+`apps.cli.panels`, which the console and the final test use too.
+
 **Costs are the Indian schedule by default**, because that is where live capital
 goes (§0.1). A strategy validated against US costs and pointed at NSE will be
 destroyed by the ~50x difference (§7.3).
@@ -22,14 +26,15 @@ from decimal import Decimal
 
 import polars as pl
 
+from apps.cli.panels import ENTRY, NSE_TICK, build_panel, nse_instrument, with_dividends
 from core.clock import UTC, as_decision_time, utc_now
 from core.config import settings
-from core.instruments import AssetClass, Currency, Exchange, Instrument, InstrumentId
+from core.instruments import Instrument, InstrumentId
 from data.corpactions.actions import CorporateActionBook
 from data.feeds.yahoo import YahooActionsLoader
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
-from data.universe.pit import UniverseBuilder, UniverseSpec
+from data.universe.pit import UniverseBuilder
 from engine.backtest import BacktestConfig, BacktestEngine, MarketModel, NextOpenFill
 from engine.costs.india import NseEquityCostModel
 from engine.costs.model import ScaledCostModel
@@ -37,24 +42,17 @@ from quant.strategies.base import Strategy
 from quant.strategies.baselines import BuyAndHold, CrossSectionalMomentum, SmaCrossover
 from trading.risk.limits import RiskLimits
 
-#: NSE cash equities trade in 5-paisa ticks.
-NSE_TICK = Decimal("0.05")
-
-
-def nse_instrument(instrument_id: str, symbol: str) -> Instrument:
-    return Instrument(
-        instrument_id=InstrumentId(instrument_id),
-        symbol=symbol,
-        asset_class=AssetClass.EQUITY,
-        exchange=Exchange.NSE,
-        currency=Currency.INR,
-        tick_size=NSE_TICK,
-    )
-
-
-#: What a share must clear before its size is compared with the others'. Named
-#: so a screen explaining why one was left out reads the rule and not a copy.
-ENTRY = UniverseSpec(min_sessions=20, lookback_days=60)
+__all__ = [
+    "ENTRY",
+    "NSE_TICK",
+    "build_strategy",
+    "build_universe",
+    "load_actions",
+    "load_panel",
+    "nse_instrument",
+    "parse_args",
+    "run",
+]
 
 
 def load_panel(store: PanelStore) -> pl.DataFrame:
@@ -70,17 +68,15 @@ def load_panel(store: PanelStore) -> pl.DataFrame:
 def build_universe(
     store: PanelStore, top_n: int, until: date | None = None
 ) -> tuple[InstrumentId, ...]:
-    """Point-in-time universe as of the panel's most recent session.
+    """The most-traded shares as of the panel's most recent session.
 
     **Anchored to the last session, not to wall-clock now.** A panel covering
     2024 queried in 2026 has nothing in the trailing liquidity window, and the
     universe comes back empty — which looks like a configuration problem rather
     than the date arithmetic it actually is.
 
-    Note this is a single universe applied across the whole backtest. A
-    production run rebalances membership on a schedule via
-    `UniverseBuilder.build_schedule`; this CLI is a single-shot inspection tool
-    and says so rather than pretending otherwise.
+    **One list, for looking at today.** A backtest must not use it for earlier
+    years: `apps.cli.panels.build_panel` gives each session its own.
 
     Args:
         until: Choose as of the last session on or before this day instead, for
@@ -107,15 +103,13 @@ def load_actions(
     symbols: dict[str, str],
     enabled: bool = True,
 ) -> CorporateActionBook:
-    """Corporate actions for the universe, from the free Yahoo source.
+    """Dividends for the universe, from the free Yahoo source.
 
-    **Without this the backtester treats a 2:1 split as a -50% day**, and the
-    error is invisible — it produces a plausible return series rather than an
-    exception (§9). `--no-actions` exists to measure exactly how much that
-    matters on your data, not as a convenience.
+    It lists splits too, and `with_dividends` leaves those: a backtest takes
+    its splits from the prices, which also show the demergers Yahoo does not.
     """
     if not enabled:
-        print("corporate actions DISABLED — splits will read as price crashes")
+        print("dividends LEFT OUT — a share that pays one will only show the fall")
         return CorporateActionBook([])
 
     wanted = {iid: symbols.get(iid, iid) for iid in instruments}
@@ -123,12 +117,11 @@ def load_actions(
     book = result.book
     print(f"corporate actions: {len(book)} events, {len(book.instruments)}/{len(wanted)} names")
 
-    # An uncovered name backtests unadjusted and reports nothing, so it is
-    # printed rather than logged. Failure is not the same as "no actions":
-    # names with genuinely none are silent by design.
+    # Printed rather than logged. A failed fetch is not the same as "no
+    # dividends": names with genuinely none are silent by design.
     if result.failures:
         print(f"  UNCOVERED (fetch failed): {', '.join(result.failures)}")
-        print("  those names run UNADJUSTED — any split in them is a fake crash")
+        print("  no dividend is credited for those")
     return book
 
 
@@ -152,7 +145,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument(
         "--no-actions",
         action="store_true",
-        help="Skip corporate actions. Splits will read as price crashes (9).",
+        help="Leave dividends out, and the download they need. Splits always apply.",
     )
     return parser.parse_args(argv)
 
@@ -189,13 +182,10 @@ def run(argv: list[str] | None = None) -> int:
         print("panel is empty")
         return 1
 
-    universe = build_universe(store, args.top)
-    if not universe:
+    panel = build_panel(history, args.top)
+    if panel is None:
         print("universe is empty — ingest more sessions, or lower --top")
         return 1
-
-    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
-    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in universe}
 
     strategy = build_strategy(args)
     base_costs = NseEquityCostModel()
@@ -203,19 +193,21 @@ def run(argv: list[str] | None = None) -> int:
         base_costs if args.cost_multiple == 1 else ScaledCostModel(base_costs, args.cost_multiple)
     )
 
-    actions = load_actions(instruments, symbols, enabled=not args.no_actions)
+    panel = with_dividends(
+        panel, load_actions(panel.instruments, panel.symbols, enabled=not args.no_actions)
+    )
 
     engine = BacktestEngine(
         strategy=strategy,
         market=MarketModel(
             cost_model=costs,
             fill_model=NextOpenFill(costs),
-            instruments=instruments,
-            actions=actions,
+            instruments=panel.instruments,
+            actions=panel.actions,
         ),
         config=BacktestConfig(initial_cash=args.cash),
     )
-    result = engine.run(history, universe=universe)
+    result = engine.run(panel.history, universe=panel.universe, shown=panel.shown)
 
     if result.equity_curve.is_empty():
         print("no equity curve produced — not enough history for the lookback")
@@ -228,7 +220,10 @@ def run(argv: list[str] | None = None) -> int:
 
     print(f"strategy      : {strategy.name} {strategy.spec.parameters}")
     print(f"cost model    : {costs.name}")
-    print(f"universe      : {len(universe)} NSE names")
+    print(
+        f"universe      : {panel.choices} most traded each session, "
+        f"{len(panel.universe)} shares in all"
+    )
     print(f"period        : {curve['event_time'][0]} -> {curve['event_time'][-1]}")
     print(f"sessions      : {result.bars_processed}")
     print()
