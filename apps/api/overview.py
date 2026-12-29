@@ -20,6 +20,7 @@ from typing import Literal
 from fastapi import APIRouter
 from pydantic import BaseModel
 
+from apps.api.ai_check import last_check
 from apps.api.auth import ReadAccess
 from apps.api.evening import FeedState, feed_states
 from apps.api.paper_books import BookSummary, books_under
@@ -72,6 +73,8 @@ class Facts:
     feeds: list[FeedState] = field(default_factory=list)
     books: list[BookSummary] = field(default_factory=list)
     database: bool = True
+    #: Why the newest AI check gave no opinion. Empty when it did, or is off.
+    ai_problem: str = ""
     live_armed: bool = False
     readiness: ReadinessResponse = field(
         default_factory=lambda: ReadinessResponse(progress=[], signoffs=[])
@@ -120,6 +123,18 @@ def _broken(facts: Facts) -> list[Notice]:
         for book in facts.books
         if book.halted and book.book != "main"
     )
+    if facts.ai_problem:
+        found.append(
+            Notice(
+                level="fix",
+                title="The last AI check did not finish",
+                detail=(
+                    f"{facts.ai_problem[:1].upper()}{facts.ai_problem[1:]}. The accounts traded "
+                    "without it."
+                ),
+                link="paper/orders",
+            )
+        )
     if not facts.database:
         found.append(
             Notice(
@@ -168,6 +183,11 @@ def notices(facts: Facts) -> list[Notice]:
     return [*_broken(facts), *_undecided(facts)]
 
 
+def _ai_problem(state_dir: Path) -> str:
+    check = last_check(state_dir) if settings.ai_check else None
+    return check.problem if check else ""
+
+
 def _facts(risk: RiskEngine, state_dir: Path, now: datetime) -> Facts:
     feeds = feed_states(settings.lake, now)
     prices = next(feed.newest for feed in feeds if feed.name == "nse")
@@ -177,6 +197,7 @@ def _facts(risk: RiskEngine, state_dir: Path, now: datetime) -> Facts:
         feeds=feeds,
         books=books_under(state_dir).books,
         database=_database.get(),
+        ai_problem=_ai_problem(state_dir),
         live_armed=settings.env.is_live and bool(settings.live_enabled),
         readiness=readiness(AttestationStore()),
     )

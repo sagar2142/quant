@@ -88,6 +88,9 @@ class CycleInputs:
     #: because a book has to be valued, and never ordered at it: that price is
     #: not on offer.
     unpriced: frozenset[InstrumentId] = frozenset()
+    #: Shares not to be bought this session, whatever the strategy wants. Selling
+    #: and holding them are untouched: this can only leave money in cash.
+    no_buys: frozenset[InstrumentId] = frozenset()
     #: False on a session between rebalances: the book is valued and reconciled
     #: and nothing is ordered.
     trade: bool = True
@@ -122,6 +125,8 @@ class CycleReport:
     #: Shares held or wanted that had no price this session, so nothing was
     #: ordered in them whatever the strategy asked for.
     unpriced: list[InstrumentId] = field(default_factory=list)
+    #: Purchases left out because of `CycleInputs.no_buys`.
+    held_back: list[InstrumentId] = field(default_factory=list)
     submitted: int = 0
     fills_applied: int = 0
     #: The fills themselves, in the order the broker reported them. Carried so
@@ -150,6 +155,7 @@ class CycleReport:
         lines.extend(change.format() for change in self.carried)
         lines.extend(b.format() for b in self.blocked)
         lines.extend(f"  NOT TRADED {i}: no price this session" for i in self.unpriced)
+        lines.extend(f"  HELD BACK {i}: marked not to buy" for i in self.held_back)
         lines.extend(f"  BROKER REJECT {r}" for r in self.broker_rejects)
         if self.reconciliation is not None:
             state = "clean" if self.reconciliation.is_clean else "BREAKS FOUND"
@@ -242,6 +248,7 @@ class PaperSession:
             else []
         )
         report.planned = len(deltas)
+        report.held_back = [i for i, delta in deltas if delta > 0 and i in inputs.no_buys]
 
         # Signed notional of orders already sent this cycle. The portfolio does
         # not move until fills are applied, which happens after this loop — so
@@ -250,6 +257,8 @@ class PaperSession:
         # consumes risk budget the moment it is sent, in paper and live alike.
         in_flight: dict[InstrumentId, Decimal] = {}
         for instrument_id, delta in deltas:
+            if instrument_id in report.held_back:
+                continue
             price = inputs.marks[instrument_id]
             state = self._risk_state(portfolio, inputs, opening_equity, peak, in_flight)
             proposed = self._proposed(

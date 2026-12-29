@@ -390,6 +390,14 @@
   max-width: 40ch;
   white-space: normal;
 }
+/* Sentences, in a table that scrolls sideways on a phone. Without a floor the
+   column shrinks to a word a line. */
+.reasons.wide {
+  min-width: 36ch;
+}
+.reasons.wide small {
+  max-width: 72ch;
+}
 
 /* ── progress towards a count ────────────────────────────────────────── */
 

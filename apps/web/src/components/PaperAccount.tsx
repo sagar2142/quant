@@ -46,6 +46,7 @@ export const PAPER_TABS: readonly TabEntry<PaperTab>[] = [
 const COLOURS: Record<string, string> = {
   main: "var(--series-1)",
   monthly: "var(--series-2)",
+  ai: "var(--series-3)",
 };
 
 interface Holding {
@@ -156,6 +157,7 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
   const detail = useApi<Book>(`/paper/book?book=${book}`);
   const main = useApi<CycleRow[]>("/paper/equity?book=main");
   const monthly = useApi<CycleRow[]>("/paper/equity?book=monthly");
+  const checked = useApi<CycleRow[]>("/paper/equity?book=ai");
 
   if (!chosen) {
     return (
@@ -239,6 +241,7 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
                 colour: "var(--series-2)",
                 points: equityPoints(monthly.data),
               },
+              { name: bookName("ai"), colour: "var(--series-3)", points: equityPoints(checked.data) },
             ]}
           />
           <p className="prose">
@@ -256,12 +259,13 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
 function Comparison({ books }: { books: PaperBooks }) {
   const enough = books.shared_sessions >= books.sessions_to_conclude;
   return (
-    <Card title="Daily or monthly trading">
+    <Card title="The books compared">
       <div className="card-body">
         <p className="prose">
-          Both books follow the same strategy. One adjusts its holdings every session and the other
-          once a month, to find out whether trading less keeps more after costs. The comparison uses
-          only sessions both have traded.
+          Every book follows the same strategy. The daily one adjusts its holdings every session.
+          The monthly one does so once a month, to find out whether trading less keeps more after
+          costs. The AI-checked one trades daily and does not buy what the AI says to avoid, to find
+          out whether its objections help. Only sessions all of them traded are counted.
         </p>
         <Meter value={books.shared_sessions} of={books.sessions_to_conclude}>
           {books.shared_sessions} of {books.sessions_to_conclude} shared sessions.{" "}

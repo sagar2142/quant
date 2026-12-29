@@ -231,6 +231,22 @@ if ($ingestCode -eq 0 -or $ingestCode -eq 3) {
             ForEach-Object { Write-Stream $_ }
         if ($LASTEXITCODE -eq 0) { Write-Log "ok      monthly book" }
         else { Write-Log "WARN    monthly book exit $LASTEXITCODE" }
+
+        # Claude looks over tonight's choices, and a third account trades them
+        # without the ones it objects to. After the accounts above, so a lost
+        # connection or a used-up plan cannot cost either of them the evening.
+        # NEUTRON_AI_CHECK=0 in .env switches the asking off.
+        Write-Log "start   AI check"
+        & $python -m apps.cli.review 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        if ($LASTEXITCODE -ne 0) { Write-Log "WARN    no AI check tonight; its account trades as the daily one does" }
+        Write-Log "ok      AI check finished"
+
+        Write-Log "start   AI-checked account"
+        & $python -m apps.cli.paper --top 30 --with-ai --state-dir paper\ai 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        if ($LASTEXITCODE -eq 0) { Write-Log "ok      AI-checked account" }
+        else { Write-Log "WARN    AI-checked account exit $LASTEXITCODE" }
     }
 
     # Restored, so nothing after this inherits a plane this block invented.

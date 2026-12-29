@@ -82,6 +82,7 @@ export function equityPoints(rows: CycleRow[] | null): { session: string; value:
 export const BOOK_NAMES: Record<string, string> = {
   main: "Daily book",
   monthly: "Monthly book",
+  ai: "AI-checked book",
 };
 
 export function bookName(book: string): string {

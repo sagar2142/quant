@@ -24,6 +24,7 @@ import polars as pl
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from apps.api.ai_check import build_ai_check_router
 from apps.api.algorithm import Algorithm, current_algorithm, evening_args
 from apps.api.auth import ReadAccess
 from apps.api.decision_signals import SignalStanding, signal_standings
@@ -298,6 +299,7 @@ def build_decision_router(state_dir: Path) -> APIRouter:
     """The algorithm's answers: about one share, and the orders they add up to."""
     router = APIRouter(tags=["research"])
     router.include_router(build_plan_router(state_dir))
+    router.include_router(build_ai_check_router(state_dir))
 
     @router.get("/decision/{symbol}", response_model=DecisionResponse, dependencies=[ReadAccess])
     def decision(symbol: str) -> DecisionResponse:

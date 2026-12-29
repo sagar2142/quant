@@ -93,7 +93,7 @@ start. To reapply from scratch: `docker compose down -v; docker compose up -d po
 | `quant/` | Mathematics, analytics, strategies. **Never imports `trading/`.** |
 | `engine/` | Backtester, cost models, validation gauntlet, experiment registry. |
 | `trading/` | Portfolio, risk, paper, execution, reconciliation. |
-| `ai/` | Research agents. No import path to `trading/` or secrets. M13+. |
+| `ai/` | The evening AI check. No import path to `trading/` or secrets. |
 | `apps/` | `cli/` commands, `report/` static HTML research reports, `api/` FastAPI, `web/` React console. |
 | `db/migrations/` | Schema. The research protocol is enforced here, not in app code. |
 | `tools/lints/` | The five custom AST lints. |
@@ -181,7 +181,7 @@ appear to do nothing.
 
 | Screen | Answers |
 |---|---|
-| Today | Is everything all right, and what needs you |
+| Today | Is everything all right, what needs you, and what the algorithm picked tonight |
 | Markets | Charts and a watchlist, with live prices while the exchange is open |
 | Research | One security in depth, what the algorithm would do with it and why, screener, pairs, sectors, registered questions, factors, backtests, risk model |
 | Paper account | The orders the algorithm wants next, and what the simulated books hold, traded, owe in tax, and how far they are from their backtest |
@@ -195,6 +195,13 @@ decided, what could stop an order, and whether anything has shown that the
 algorithm works. Paper account, Next orders lists what it wants bought and
 sold, for the paper account or for an amount of cash you type in. Neither
 screen can place an order.
+
+**The AI check.** After the paper account has traded, the evening run asks Claude
+to search the news on each share the algorithm picked and answer "no objection",
+"careful" or "avoid", with a reason and a source. A separate simulated account
+trades the same picks without the ones marked "avoid", so the record will show
+whether the objections help. That is all it can do: it cannot add a share, size
+one, sell one or reach a broker. It has not been shown to improve anything yet.
 
 **Live prices are for looking at.** They come from Yahoo, usually a few seconds
 after the trade, and every one is shown with its age. The algorithm decides

@@ -118,8 +118,18 @@ def rebuild_broker(state: PaperState, instruments: dict[InstrumentId, Instrument
     return broker
 
 
-def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -> CycleReport:
-    """Run one cycle. Moves `state.portfolio` and saves nothing."""
+def run_cycle_for(
+    state: PaperState,
+    market: Market,
+    args: argparse.Namespace,
+    no_buys: frozenset[InstrumentId] = frozenset(),
+) -> CycleReport:
+    """Run one cycle. Moves `state.portfolio` and saves nothing.
+
+    Args:
+        no_buys: Shares to leave out of tonight's purchases. Only the account
+            that listens to the AI check passes any.
+    """
     trade = rebalance_due(state, market.history, args.rebalance_every)
     prices = market.prices
     carried = carry_over(
@@ -174,6 +184,7 @@ def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -
             # written, and was skipped on every order ever placed because
             # nothing supplied a cluster to check.
             clusters=assign_clusters(market.signals, tuple(instruments)),
+            no_buys=no_buys,
             trade=trade,
         ),
         # Broker is rebuilt fresh each run, so its fill log starts empty and

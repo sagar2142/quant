@@ -30,6 +30,7 @@ import {
 } from "../overview";
 import { useApi, type Loaded } from "../useApi";
 import { EquityChart } from "./EquityChart";
+import { Picks } from "./Picks";
 import { Badge, Card, Page, ReadState, type Tone } from "./ui";
 
 //: What each level is called, and the colour that repeats it.
@@ -47,6 +48,7 @@ const DESTINATIONS: Record<string, string> = {
   "system/limits": "Limits",
   "research/questions": "Questions",
   "paper/overview": "Paper account",
+  "paper/orders": "Next orders",
 };
 
 export const RUN_OUTCOMES: Record<string, { word: string; tone: Tone }> = {
@@ -109,10 +111,13 @@ function LastRun({ run, late }: { run: EveningRun; late: boolean }) {
 export function Today({
   overview,
   onGo,
+  onSecurity,
 }: {
   overview: Loaded<Overview>;
   /** Follow a link such as "system/evening". */
   onGo: (link: string) => void;
+  /** Open a security in Research. */
+  onSecurity: (symbol: string) => void;
 }) {
   const evening = useApi<Evening>("/system/evening", 60_000);
   const schedule = useApi<Schedule>("/system/schedule");
@@ -156,6 +161,8 @@ export function Today({
           </ul>
         </section>
       )}
+
+      <Picks onSecurity={onSecurity} onOrders={() => onGo("paper/orders")} />
 
       <div className="columns">
         <div>

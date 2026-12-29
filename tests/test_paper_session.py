@@ -189,8 +189,10 @@ class TestBetweenRebalances:
         assert store.restore().last_rebalance == day
 
     def test_the_first_account_keeps_its_name(self):
-        assert book_name(argparse.Namespace(rebalance_every=1)) == "paper-momentum"
-        assert book_name(argparse.Namespace(rebalance_every=21)) == "paper-momentum-21d"
+        assert book_name(argparse.Namespace(rebalance_every=1, with_ai=False)) == "paper-momentum"
+        assert (
+            book_name(argparse.Namespace(rebalance_every=21, with_ai=False)) == "paper-momentum-21d"
+        )
 
 
 class TestBooksSideBySide:

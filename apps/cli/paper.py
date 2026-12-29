@@ -27,12 +27,14 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+from apps.cli.ai_notes import note_for
 from apps.cli.backtest import load_panel
 from apps.cli.paper_book import book_name, build_strategy
 from apps.cli.paper_cycle import Market, run_cycle_for
 from apps.cli.paper_market import SESSIONS_READ, most_traded, restricted_bars
 from core.clock import utc_now
 from core.config import settings
+from core.instruments import InstrumentId
 from core.secrets import assert_not_live
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
@@ -69,6 +71,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=1,
         metavar="SESSIONS",
         help="Sessions between decisions. Give a second book its own --state-dir.",
+    )
+    parser.add_argument(
+        "--with-ai",
+        action="store_true",
+        help="Do not buy what tonight's AI check says to avoid. Give it its own --state-dir.",
     )
     parser.add_argument("--lake", default=None)
     parser.add_argument("--state-dir", type=Path, default=Path("paper"))
@@ -244,6 +251,22 @@ def announce(alerts: AlertRouter, state: PaperState, report: CycleReport) -> Non
     )
 
 
+def objections(args: argparse.Namespace, session: date) -> frozenset[InstrumentId]:
+    """What the AI check said not to buy, for the account that listens to it.
+
+    An evening without a check trades like the ordinary account. Trading nothing
+    instead would make a broken connection look like caution.
+    """
+    if not args.with_ai:
+        return frozenset()
+    note = note_for(args.state_dir, session)
+    if note is None or not note.checked:
+        print("AI check      : none for this session, trading as the ordinary account does")
+        return frozenset()
+    print(f"AI check      : {len(note.avoided)} share(s) not to buy")
+    return note.avoided
+
+
 def run(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
 
@@ -298,7 +321,7 @@ def run(argv: list[str] | None = None) -> int:
     market = Market(history, members, restricted_bars(panel.root))
     strategy = build_strategy(args)
     print(f"strategy      : {strategy.name} {strategy.spec.parameters}")
-    report = run_cycle_for(state, market, args)
+    report = run_cycle_for(state, market, args, objections(args, session_stamp.date()))
     print(report.format())
     return persist_outcome(store, state, report, alerts, strategy)
 

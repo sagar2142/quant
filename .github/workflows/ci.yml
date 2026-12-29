@@ -33,7 +33,7 @@ jobs:
         run: ruff format --check .
 
       - name: mypy --strict
-        run: mypy core data quant engine trading ops
+        run: mypy core data quant engine trading ops ai
 
       - name: architecture boundaries (§3.2)
         run: lint-imports
