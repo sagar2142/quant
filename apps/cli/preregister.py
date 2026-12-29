@@ -37,6 +37,7 @@ import argparse
 import sys
 
 from apps.cli.question import question, standard_kill, standard_success
+from apps.cli.questions_fourth import FOURTH_ROUND
 from apps.cli.questions_second import SECOND_ROUND
 from apps.cli.questions_third import THIRD_ROUND
 from engine.experiments.registry import Hypothesis
@@ -253,7 +254,12 @@ CATALOGUE: tuple[Hypothesis, ...] = (
 CONFIRMATORY: frozenset[str] = frozenset({CATALOGUE[-1].statement})
 
 #: Everything `--register` commits, in the order it was written.
-ALL_QUESTIONS: tuple[Hypothesis, ...] = (*CATALOGUE, *SECOND_ROUND, *THIRD_ROUND)
+ALL_QUESTIONS: tuple[Hypothesis, ...] = (
+    *CATALOGUE,
+    *SECOND_ROUND,
+    *THIRD_ROUND,
+    *FOURTH_ROUND,
+)
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:

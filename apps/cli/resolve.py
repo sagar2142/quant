@@ -1,6 +1,6 @@
 """Resolve pre-registered hypotheses against their own criteria — §5.1, §5.5.
 
-    python -m apps.cli.resolve --dry-run
+    python -m apps.cli.resolve
     python -m apps.cli.resolve --commit
 
 **A hypothesis is closed by the criteria it was registered with, not by
@@ -39,6 +39,8 @@ import polars as pl
 
 from apps.cli.backtest import load_panel
 from apps.cli.factor import ROUND_TRIP_COST
+from apps.cli.questions_fourth import ALGORITHM_QUESTION
+from apps.cli.ranking import run_ranking_study
 from apps.cli.resolve_studies import (
     CADENCE_WINDOWS,
     HORIZON_KEYS,
@@ -47,11 +49,12 @@ from apps.cli.resolve_studies import (
     run_cadence_study,
     run_sizing_study,
     run_study,
+    threshold,
 )
 from core.config import settings
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
-from engine.experiments.registry import HypothesisStatus
+from engine.experiments.registry import HypothesisStatus, Rejection
 from engine.experiments.repository import ExperimentRepository
 from ops.db import optional_connection
 from quant.research.factors import (
@@ -63,6 +66,9 @@ from quant.research.factors import (
 from quant.research.ic import analyse_factor
 
 RULE = "─" * 78
+
+#: What the register calls the stage this module judges at.
+STAGE = "signal test"
 
 #: Which factor tests which registered question, keyed by the opening words of
 #: the statement so a reworded mechanism does not silently unmap it.
@@ -123,10 +129,14 @@ TESTED_BY: dict[str, Factor | None] = {
     "Prices keep drifting in the direction": Factor.EARNINGS_SURPRISE,
     "A rise in the share of volume taken": Factor.DELIVERY_SHIFT,
     "Holding less of a momentum book": None,  # sizing, not selection
+    ALGORITHM_QUESTION: None,  # a list chosen again every session
 }
 
 #: The question about how much to hold, and the window it committed to.
 SIZING_BY: dict[str, str] = {"Holding less of a momentum book": "dev"}
+
+#: The evening algorithm's own ranking, on the list as it stood each session.
+RANKING_BY: frozenset[str] = frozenset({ALGORITHM_QUESTION})
 
 
 #: The momentum configuration both cadence questions were registered about:
@@ -146,15 +156,6 @@ def committed_horizon(criteria: dict[str, object]) -> int:
         if key in criteria:
             return horizon
     return 21
-
-
-def threshold(criteria: dict[str, object], key: str, fallback: float) -> float:
-    """Numeric bound from a criterion written as text, e.g. `">= 0.02"`."""
-    raw = str(criteria.get(key, "")).replace(">=", "").replace("<", "").strip()
-    try:
-        return float(raw)
-    except ValueError:
-        return fallback
 
 
 def judge(  # noqa: PLR0913, PLR0917 - a hypothesis, its criteria, and the data to test it
@@ -244,6 +245,9 @@ def resolve_one(
     if factor is not None:
         return judge(unlocked(history), factor, success, kill, args.min_adv, args.sessions)
 
+    if statement.startswith(tuple(RANKING_BY)):
+        return run_ranking_study(unlocked(history), success, kill)
+
     sizing = next((v for k, v in SIZING_BY.items() if statement.startswith(k)), None)
     if sizing is not None:
         return run_sizing_study(history, sizing, args)
@@ -256,6 +260,21 @@ def resolve_one(
     if study is None:
         return Verdict(HypothesisStatus.OPEN, "no test exists for this")
     return run_study(history, *study)
+
+
+def record_verdict(
+    repository: ExperimentRepository, hypothesis_id: uuid.UUID, verdict: Verdict
+) -> None:
+    """Close the question, keeping the numbers a rejection was made on.
+
+    Without them the register says no and cannot say why, and the next person
+    to have the idea has to run it again to find out.
+    """
+    repository.resolve_hypothesis(hypothesis_id, verdict.status)
+    if verdict.status is HypothesisStatus.REJECTED:
+        repository.record_rejection(
+            Rejection(hypothesis_id=hypothesis_id, killed_at_stage=STAGE, reason=verdict.reason)
+        )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -352,8 +371,8 @@ def run(argv: list[str] | None = None) -> int:
             print()
             return 0
 
-        for hypothesis_id, _, status, _ in verdicts:
-            repository.resolve_hypothesis(hypothesis_id, status)
+        for hypothesis_id, _, status, reason in verdicts:
+            record_verdict(repository, hypothesis_id, Verdict(status, reason))
         connection.commit()
         print(f"\n  recorded {len(verdicts)} verdicts")
         print()

@@ -100,7 +100,17 @@ __all__ = [
     "run_cadence_study",
     "run_sizing_study",
     "run_study",
+    "threshold",
 ]
+
+
+def threshold(criteria: dict[str, object], key: str, fallback: float) -> float:
+    """Numeric bound from a criterion written as text, e.g. `">= 0.02"`."""
+    raw = str(criteria.get(key, "")).replace(">=", "").replace("<", "").strip()
+    try:
+        return float(raw)
+    except ValueError:
+        return fallback
 
 
 def cadence_panel(span: pl.DataFrame, args: argparse.Namespace) -> Panel | None:

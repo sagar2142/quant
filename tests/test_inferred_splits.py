@@ -105,6 +105,74 @@ class TestRestraint:
         assert set(framed["split_factor"].to_list()) == {1.0}
 
 
+class TestTheOpeningPrice:
+    """NSE takes no opening order more than a fifth from the last close."""
+
+    @staticmethod
+    def bars(before: float, opened: float, closed: float, missed: int = 0) -> pl.DataFrame:
+        """Flat at `before`, then one session that opens and closes elsewhere.
+
+        A second share trades throughout, so days the first one missed exist.
+        """
+        days = [*range(20), 20 + missed]
+        first = {"day": days, "open": [before] * 20 + [opened], "close": [before] * 20 + [closed]}
+        every = [*range(20 + missed + 1)]
+        steady = {"day": every, "open": [50.0] * len(every), "close": [50.0] * len(every)}
+        return pl.concat(
+            pl.DataFrame(rows).select(
+                (pl.lit(datetime(2024, 1, 1, tzinfo=UTC)) + pl.duration(days="day")).alias(
+                    "event_time"
+                ),
+                pl.lit(name).alias("symbol"),
+                "open",
+                "close",
+                pl.lit(1e6).alias("volume"),
+            )
+            for name, rows in (("AAA", first), ("STEADY", steady))
+        )
+
+    def change(self, *args: float, missed: int = 0) -> float:
+        adjusted = adjust_for_inferred_splits(self.bars(*args, missed=missed))
+        closes = adjusted.filter(pl.col("symbol") == "AAA")["close"].to_list()
+        return closes[-1] / closes[-2] - 1
+
+    @pytest.mark.parametrize(
+        ("opened", "closed", "really"),
+        [
+            (102.0, 105.0, 0.05),  # Tata Steel, ten for one, up on the day
+            (337.0, 350.0, 0.05),  # BSE, two bonus shares for each one held
+            (674.0, 680.0, 0.02),  # Oil India, one for two: a fall of a third
+            (755.0, 763.0, 763 / 750 - 1),  # Wipro, one for three
+        ],
+    )
+    def test_a_split_is_found_on_a_day_the_share_also_moved(self, opened, closed, really) -> None:
+        assert self.change(1000.0, opened, closed) == pytest.approx(really, abs=1e-9)
+
+    def test_a_demerger_is_not_a_loss(self) -> None:
+        """No ratio fits, so the open is where the holder starts again."""
+        assert self.change(1000.0, 548.0, 552.0) == pytest.approx(552 / 548 - 1)
+
+    def test_a_crash_during_the_day_is_real_whatever_it_happens_to_equal(self) -> None:
+        """A share that opened near its last close and then halved lost half its
+        value. On closing prices alone that is a one-for-one bonus."""
+        assert self.change(1000.0, 900.0, 500.0) == pytest.approx(-0.5)
+
+    @pytest.mark.parametrize("opened", [800.0, 1200.0])
+    def test_opening_at_the_limit_is_a_real_move(self, opened) -> None:
+        assert self.change(1000.0, opened, opened) == pytest.approx(opened / 1000 - 1)
+
+    def test_a_share_worth_a_few_ticks_can_open_anywhere(self) -> None:
+        assert self.change(0.20, 0.15, 0.15) == pytest.approx(-0.25)
+
+    def test_a_share_back_after_weeks_away_is_judged_on_its_close(self) -> None:
+        assert self.change(1000.0, 620.0, 620.0, missed=15) == pytest.approx(-0.38)
+        assert self.change(1000.0, 500.0, 500.0, missed=15) == pytest.approx(0.0)
+
+    def test_a_large_rise_at_the_open_is_left_to_the_close(self) -> None:
+        assert self.change(1000.0, 1300.0, 1310.0) == pytest.approx(0.31)
+        assert self.change(1000.0, 5050.0, 5000.0) == pytest.approx(0.0)
+
+
 class TestMultipleNames:
     def test_names_do_not_contaminate_each_other(self):
         """The step between the last bar of one name and the first of the next
