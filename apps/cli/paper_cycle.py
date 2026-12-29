@@ -19,21 +19,25 @@ from functools import cached_property
 
 import polars as pl
 
-from apps.cli.backtest import nse_instrument
+from apps.cli.panels import nse_instrument
 from apps.cli.paper_book import build_strategy, rebalance_due
 from apps.cli.paper_market import (
+    SESSIONS_READ,
     Prices,
     announced_results,
     latest_prices,
     latest_session,
     latest_view,
+    newest_sessions,
     traded_in_latest,
     trailing_adv,
 )
 from core.instruments import Instrument, InstrumentId
+from data.corpactions.continuity import Continuity, follow_companies
 from engine.costs.india import NseEquityCostModel
 from quant.analytics.clusters import assign_clusters
 from trading.execution.broker import BrokerPosition, PaperBroker
+from trading.paper.carry import carry_over
 from trading.paper.session import CycleInputs, CycleReport, PaperSession
 from trading.paper.state import PaperState
 from trading.risk.engine import RiskEngine
@@ -46,7 +50,7 @@ class Market:
     """The market as one cycle sees it.
 
     Args:
-        history: The ordinary panel. All a strategy may look at.
+        history: The ordinary panel, as traded.
         members: The most-traded shares, before asking which traded today.
         restricted: Trade-for-trade shares, used to value and sell what is
             already held. Empty when none were ingested.
@@ -55,6 +59,20 @@ class Market:
     history: pl.DataFrame
     members: tuple[InstrumentId, ...]
     restricted: pl.DataFrame
+
+    @cached_property
+    def companies(self) -> Continuity:
+        """The panel with every company joined across splits and re-listings."""
+        return follow_companies(newest_sessions(self.history, SESSIONS_READ))
+
+    @property
+    def signals(self) -> pl.DataFrame:
+        """Prices with splits taken out. All a strategy may look at.
+
+        It ranked on the raw ones, where a share that gives a bonus has halved,
+        and sold it for that.
+        """
+        return self.companies.adjusted
 
     @cached_property
     def universe(self) -> tuple[InstrumentId, ...]:
@@ -103,6 +121,10 @@ def rebuild_broker(state: PaperState, instruments: dict[InstrumentId, Instrument
 def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -> CycleReport:
     """Run one cycle. Moves `state.portfolio` and saves nothing."""
     trade = rebalance_due(state, market.history, args.rebalance_every)
+    prices = market.prices
+    carried = carry_over(
+        state.portfolio, market.companies, prices.marks, state.last_session, prices.session
+    )
     symbols = dict(market.priced.select("instrument_id", "symbol").unique().iter_rows())
 
     # The universe *and* whatever is already held. A name that ranked into the
@@ -123,8 +145,7 @@ def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -
     instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in covered}
 
     strategy = build_strategy(args)
-    weights = strategy(latest_view(market.history, market.universe))
-    prices = market.prices
+    weights = strategy(latest_view(market.signals, market.universe))
 
     if trade and args.rebalance_every > 1:
         state.last_rebalance = prices.session
@@ -135,7 +156,7 @@ def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -
         broker=rebuild_broker(state, instruments),
         strategy_id=state.strategy_id,
     )
-    return cycle.run_cycle(
+    report = cycle.run_cycle(
         state.portfolio,
         state.peak_equity,
         CycleInputs(
@@ -152,10 +173,12 @@ def run_cycle_for(state: PaperState, market: Market, args: argparse.Namespace) -
             # has been configured and enforced since the risk engine was
             # written, and was skipped on every order ever placed because
             # nothing supplied a cluster to check.
-            clusters=assign_clusters(market.history, tuple(instruments)),
+            clusters=assign_clusters(market.signals, tuple(instruments)),
             trade=trade,
         ),
         # Broker is rebuilt fresh each run, so its fill log starts empty and
         # the persisted marker must not be applied to it.
         fill_marker=None,
     )
+    report.carried = carried
+    return report

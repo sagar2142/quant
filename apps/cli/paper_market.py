@@ -13,32 +13,42 @@ argument parsing is how a test ends up asserting on a `Namespace`.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time
 from decimal import Decimal
 from pathlib import Path
 
 import polars as pl
 
+from apps.cli.panels import ENTRY
 from core.clock import UTC, as_decision_time, utc_now
 from core.config import settings
 from core.instruments import InstrumentId
+from data.corpactions.continuity import follow_companies
 from data.store.bars import NoDataError
 from data.store.panel import RESTRICTED_VENUE, PanelStore
+from data.universe.moving import moving_list
 from quant.strategies.base import MarketView
 
 __all__ = [
     "ADV_WINDOW",
+    "SESSIONS_READ",
     "Prices",
     "announced_results",
     "latest_prices",
     "latest_session",
     "latest_view",
+    "most_traded",
+    "newest_sessions",
     "restricted_bars",
     "results_ahead",
     "traded_in_latest",
     "trailing_adv",
 ]
+
+#: Sessions of prices the evening decision is made from. More than a year, which
+#: is the longest anything in it looks back.
+SESSIONS_READ = 300
 
 #: Trailing window for average daily traded value, matching the risk limits.
 ADV_WINDOW = 20
@@ -57,6 +67,23 @@ def latest_session(history: pl.DataFrame) -> date:
     stamp = history["event_time"].max()
     assert isinstance(stamp, datetime)
     return stamp.date()
+
+
+def newest_sessions(history: pl.DataFrame, count: int) -> pl.DataFrame:
+    """The last `count` sessions of a panel."""
+    recent = history["event_time"].unique().sort().tail(count)
+    return history.filter(pl.col("event_time").is_in(recent.implode()))
+
+
+def most_traded(history: pl.DataFrame, top: int) -> tuple[InstrumentId, ...]:
+    """The list as it stands this evening, most traded first.
+
+    The function every backtest uses, on the newest session. A share given a
+    new identifier last week is still the company it was, so it stays on.
+    """
+    recent = follow_companies(newest_sessions(history, ENTRY.lookback_days)).traded
+    evenings = moving_list(recent, replace(ENTRY, top_n=top)).lists
+    return evenings[-1] if evenings else ()
 
 
 @dataclass(frozen=True)

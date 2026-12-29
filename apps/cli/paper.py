@@ -27,10 +27,10 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from apps.cli.backtest import build_universe, load_panel
+from apps.cli.backtest import load_panel
 from apps.cli.paper_book import book_name, build_strategy
 from apps.cli.paper_cycle import Market, run_cycle_for
-from apps.cli.paper_market import restricted_bars
+from apps.cli.paper_market import SESSIONS_READ, most_traded, restricted_bars
 from core.clock import utc_now
 from core.config import settings
 from core.secrets import assert_not_live
@@ -77,7 +77,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Acknowledge a reconciliation halt and continue. A human decision.",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.lookback >= SESSIONS_READ:
+        # Nothing would have enough history to rank, and a book with nothing
+        # chosen is a book that sells everything.
+        parser.error(f"--lookback must be under {SESSIONS_READ} sessions")
+    return args
 
 
 def load_or_create_state(store: PaperStateStore, strategy_id: str, cash: Decimal) -> PaperState:
@@ -188,6 +193,8 @@ def persist_outcome(
     # quietly disagree with every other screen after a rename.
     for fill in report.filled:
         store.append_fill(report.session, fill)
+    for change in report.carried:
+        store.append_change(change)
     print(f"state saved   : {store.state_path} (cycle {state.cycles})")
 
     announce(alerts, state, report)
@@ -283,7 +290,7 @@ def run(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    members = build_universe(panel, args.top)
+    members = most_traded(history, args.top)
     if not members:
         print("universe is empty — ingest more sessions")
         return 1

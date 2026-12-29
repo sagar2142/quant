@@ -80,7 +80,7 @@ def market(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "_lake_fingerprint", lambda *_: fingerprint)
         monkeypatch.setattr(module, "_panel", lambda *_: history)
     monkeypatch.setattr(algorithm, "_restricted", lambda: aside)
-    monkeypatch.setattr(algorithm, "build_universe", lambda *_: by_trading)
+    monkeypatch.setattr(algorithm, "most_traded", lambda *_: by_trading)
     tail = _tail(history, aside)
     monkeypatch.setattr(decision, "_price_tail", lambda _: tail)
     monkeypatch.setattr(decision, "_panel", lambda *_: history)

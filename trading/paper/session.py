@@ -49,6 +49,7 @@ from engine.backtest.sizing import OrderPlanner
 from engine.costs.model import CostModel, TradeContext
 from trading.execution.broker import BrokerAdapter, BrokerError
 from trading.execution.orders import Order, TradingMode
+from trading.paper.carry import Carried
 from trading.reconcile.positions import ReconciliationReport, reconcile_positions
 from trading.risk.engine import RiskEngine, RiskVerdict
 from trading.risk.limits import PortfolioState, ProposedOrder
@@ -114,6 +115,8 @@ class CycleReport:
     closing_equity: Decimal
     peak_equity: Decimal
 
+    #: Holdings whose share count or identifier changed since the last cycle.
+    carried: list[Carried] = field(default_factory=list)
     planned: int = 0
     blocked: list[BlockedOrder] = field(default_factory=list)
     #: Shares held or wanted that had no price this session, so nothing was
@@ -144,6 +147,7 @@ class CycleReport:
             f"submitted {self.submitted}, fills {self.fills_applied}, "
             f"fees {self.fees_paid:,.2f}",
         ]
+        lines.extend(change.format() for change in self.carried)
         lines.extend(b.format() for b in self.blocked)
         lines.extend(f"  NOT TRADED {i}: no price this session" for i in self.unpriced)
         lines.extend(f"  BROKER REJECT {r}" for r in self.broker_rejects)
