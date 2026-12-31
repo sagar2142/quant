@@ -18,11 +18,13 @@ from pathlib import Path
 from pydantic import BaseModel, ValidationError
 
 from ai.review import Review, View
+from apps.cli.ingest_holidays import expected_sessions
 from core.clock import utc_now
+from core.config import settings
 from core.instruments import InstrumentId
 from trading.paper.logs import append_row, read_rows
 
-__all__ = ["AI_BOOK", "Note", "NoteShare", "keep_note", "newest_note", "note_for"]
+__all__ = ["AI_BOOK", "Note", "NoteShare", "keep_note", "newest_note", "note_for", "too_late"]
 
 #: The account that listens, beneath the main one.
 AI_BOOK = "ai"
@@ -87,6 +89,18 @@ def keep_note(folder: Path, asked: Asked, outcome: Review | str, searches: int =
         ]
     append_row(folder / NOTES_FILE, note.model_dump(mode="json"))
     return note
+
+
+def too_late(session: date, moment: datetime) -> bool:
+    """Whether the market has opened again since these choices were made.
+
+    From then on the news includes what happened next. The laptop once slept two
+    days between choosing and asking, and an answer given then would have let
+    the account that listens trade on the day before with it.
+    """
+    calendar = expected_sessions(settings.lake)
+    opens, _ = calendar.session_bounds(calendar.next_session(session))
+    return moment >= opens
 
 
 def _notes(folder: Path) -> list[Note]:

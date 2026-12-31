@@ -109,7 +109,7 @@ Write-Host ""
 # Only the source packages. `lake/`, `paper/` and `.venv/` are excluded by
 # omission: a reload triggered by an ingest writing Parquet would restart the
 # API in the middle of serving the screen you are looking at.
-$watch = @("core", "data", "quant", "engine", "trading", "ops", "apps/api", "apps/cli")
+$watch = @("core", "data", "quant", "engine", "trading", "ops", "ai", "apps/api", "apps/cli")
 $reloadArgs = $watch | ForEach-Object { "--reload-dir", $_ }
 
 if (-not $WebOnly) {

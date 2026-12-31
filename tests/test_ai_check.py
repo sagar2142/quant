@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import date
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -22,8 +22,9 @@ from ai.claude import Answer, NoAnswerError, Question, ask
 from ai.review import ShareFacts, check_answer, review_question
 from apps.api.ai_check import build_ai_check_router
 from apps.api.overview import Facts, notices
-from apps.cli import paper, review
-from apps.cli.ai_notes import AI_BOOK, Asked, keep_note, newest_note, note_for
+from apps.cli import ai_notes, paper, review
+from apps.cli.ai_notes import AI_BOOK, Asked, keep_note, newest_note, note_for, too_late
+from core.clock import UTC
 from core.instruments import InstrumentId
 from engine.accounting import Portfolio
 from tests.test_paper_session import INSTRUMENTS, A, B, inputs_for, session_for
@@ -31,6 +32,18 @@ from trading.execution.broker import PaperBroker
 
 DAY = date(2026, 12, 29)
 CASH = Decimal(1_000_000)
+#: That evening, and the next morning's open at 09:15 in India.
+EVENING = datetime(2026, 12, 29, 15, tzinfo=UTC)
+NEXT_OPEN = datetime(2026, 12, 30, 3, 45, tzinfo=UTC)
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The evening of the choices, until a test moves it on."""
+    now = [EVENING]
+    for module in (ai_notes, review):
+        monkeypatch.setattr(module, "utc_now", lambda: now[0])
+    return now
 
 
 def facts(*symbols: str) -> list[ShareFacts]:
@@ -238,6 +251,20 @@ class TestTheAccountThatListens:
         assert self.objections(tmp_path, "--with-ai", day=date(2026, 12, 30)) == frozenset()
         assert "none for this session" in capsys.readouterr().out
 
+    def test_an_answer_given_after_the_open_is_not_used(self, tmp_path, clock, capsys):
+        """On 31 December 2026 it was asked about the 29th, read that a share had
+        crashed on the 30th, and kept the account out of it at the 29th's price."""
+        clock[0] = NEXT_OPEN
+        checked(tmp_path, X="avoid")
+        assert self.objections(tmp_path, "--with-ai") == frozenset()
+        assert "not used" in capsys.readouterr().out
+
+    def test_the_line_is_the_next_open_and_not_the_next_day(self):
+        assert not too_late(DAY, NEXT_OPEN - timedelta(minutes=1))
+        assert too_late(DAY, NEXT_OPEN)
+        # Picked on a Friday, and asked about on the Sunday.
+        assert not too_late(date(2026, 12, 11), datetime(2026, 12, 13, 12, tzinfo=UTC))
+
 
 class TestTheEveningCommand:
     @pytest.fixture
@@ -272,6 +299,22 @@ class TestTheEveningCommand:
         assert note_for(tmp_path, DAY).problem == "limit reached"
         assert evening(said(X="fine")) == (0, 2)
         assert note_for(tmp_path, DAY).checked
+
+    def test_it_does_not_ask_once_the_market_has_opened(self, evening, tmp_path, clock):
+        clock[0] = NEXT_OPEN
+        assert evening(said(X="fine")) == (1, 0)
+        assert "opened again" in note_for(tmp_path, DAY).problem
+
+    def test_a_night_asleep_between_asking_and_hearing(self, evening, tmp_path, clock, monkeypatch):
+        evening(NoAnswerError("limit reached"))
+
+        def slow(_question):
+            clock[0] = NEXT_OPEN
+            return Answer(said(X="avoid"), 2, 0.1)
+
+        monkeypatch.setattr(review, "ask", slow)
+        assert review.run(["--state-dir", str(tmp_path)]) == 1
+        assert not note_for(tmp_path, DAY).checked
 
     def test_switched_off_it_asks_nothing(self, evening, monkeypatch, tmp_path):
         monkeypatch.setattr(review, "settings", SimpleNamespace(ai_check=False))

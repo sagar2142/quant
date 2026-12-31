@@ -27,7 +27,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
-from apps.cli.ai_notes import note_for
+from apps.cli.ai_notes import note_for, too_late
 from apps.cli.backtest import load_panel
 from apps.cli.paper_book import book_name, build_strategy
 from apps.cli.paper_cycle import Market, run_cycle_for
@@ -262,6 +262,9 @@ def objections(args: argparse.Namespace, session: date) -> frozenset[InstrumentI
     note = note_for(args.state_dir, session)
     if note is None or not note.checked:
         print("AI check      : none for this session, trading as the ordinary account does")
+        return frozenset()
+    if too_late(session, note.asked_at):
+        print("AI check      : made after the market opened again, so not used")
         return frozenset()
     print(f"AI check      : {len(note.avoided)} share(s) not to buy")
     return note.avoided

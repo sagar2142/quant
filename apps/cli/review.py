@@ -15,13 +15,14 @@ from __future__ import annotations
 
 import argparse
 import sys
+from datetime import date
 from pathlib import Path
 
 import polars as pl
 
-from ai.claude import MODEL, NoAnswerError, ask
+from ai.claude import MODEL, Answer, NoAnswerError, Question, ask
 from ai.review import ShareFacts, check_answer, review_question
-from apps.cli.ai_notes import AI_BOOK, Asked, Note, keep_note, note_for
+from apps.cli.ai_notes import AI_BOOK, Asked, Note, keep_note, note_for, too_late
 from apps.cli.backtest import load_panel
 from apps.cli.paper import parse_args as paper_args
 from apps.cli.paper_cycle import Market
@@ -96,6 +97,20 @@ def share_facts(
     return facts, chosen
 
 
+def _ask_in_time(question: Question, session: date) -> Answer:
+    """The answer, unless the market opened again before it came.
+
+    Looked at twice, because the machine can sleep between the two.
+    """
+    missed = NoAnswerError("the market has opened again since these were picked")
+    if too_late(session, utc_now()):
+        raise missed
+    answer = ask(question)
+    if too_late(session, utc_now()):
+        raise missed
+    return answer
+
+
 def _report(note: Note) -> None:
     print(f"AI check of {note.session}, {note.searches} web search(es)\n\n{note.summary}\n")
     for share in note.shares:
@@ -140,7 +155,7 @@ def run(argv: list[str] | None = None) -> int:
 
     asked = Asked(ranking.session, MODEL, chosen)
     try:
-        answer = ask(question)
+        answer = _ask_in_time(question, ranking.session)
         note = keep_note(args.state_dir, asked, check_answer(answer.data, facts), answer.searches)
     except NoAnswerError as exc:
         keep_note(args.state_dir, asked, str(exc))
