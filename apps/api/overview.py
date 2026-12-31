@@ -4,9 +4,10 @@ The console had a screen for every subsystem and none for the question asked
 first. Answering it meant reading the feed lights, the evening log, the gates
 and a terminal, and knowing which of them mattered.
 
-**Two kinds of notice, and they are not mixed.** `urgent` and `fix` are things
-that have gone wrong. `decide` is a choice only the operator can make, and one
-of those can wait a month without anything being broken. A list that treated
+**Kinds of notice are not mixed.** `urgent` and `fix` are things that have gone
+wrong. `look` is the market doing something the owner would want to be told of,
+with everything working. `decide` is a choice only the operator can make, and
+one of those can wait a month without anything being broken. A list that treated
 them alike would never be empty, and would stop being read.
 """
 
@@ -21,13 +22,16 @@ from fastapi import APIRouter
 from pydantic import BaseModel
 
 from apps.api.ai_check import last_check
+from apps.api.algorithm import evening_args
 from apps.api.auth import ReadAccess
 from apps.api.evening import FeedState, feed_states
-from apps.api.paper_books import BookSummary, books_under
+from apps.api.falls import Fall, newest_falls
+from apps.api.paper_books import MAIN_BOOK, BookSummary, books_under
 from apps.api.recent import Recent
 from apps.api.sessions import SessionCookie
 from apps.api.signoffs import ReadinessResponse, readiness
 from apps.api.trade_gates import credential_gate
+from apps.cli.ai_notes import AI_BOOK
 from apps.cli.heartbeat import overdue
 from apps.cli.ingest_holidays import expected_sessions
 from core.clock import utc_now
@@ -42,9 +46,12 @@ __all__ = ["Facts", "Notice", "build_overview_router", "notices"]
 #: Asked by every open window; a closed port still costs over half a second.
 _database: Recent[bool] = Recent(15.0, database_answers)
 
+#: How the console names the accounts. Any other goes by its folder.
+ACCOUNTS = {MAIN_BOOK: "main", AI_BOOK: "AI-checked"}
+
 
 class Notice(BaseModel):
-    level: Literal["urgent", "fix", "decide"]
+    level: Literal["urgent", "fix", "look", "decide"]
     title: str
     detail: str
     #: Where in the console to go, as a route without its leading hash.
@@ -72,6 +79,8 @@ class Facts:
     late: list[str] = field(default_factory=list)
     feeds: list[FeedState] = field(default_factory=list)
     books: list[BookSummary] = field(default_factory=list)
+    #: Held shares that fell hard in the newest session.
+    falls: list[Fall] = field(default_factory=list)
     database: bool = True
     #: Why the newest AI check gave no opinion. Empty when it did, or is off.
     ai_problem: str = ""
@@ -150,6 +159,30 @@ def _broken(facts: Facts) -> list[Notice]:
     return found
 
 
+def _fallen(falls: list[Fall]) -> list[Notice]:
+    """One line a share: how far, who holds it, and what the algorithm will do."""
+    skipped = evening_args().skip
+    found = []
+    for fall in falls:
+        names = [ACCOUNTS.get(book, book) for book in fall.books]
+        accounts = f"{' and '.join(names)} paper account{'s' if len(names) > 1 else ''}"
+        found.append(
+            Notice(
+                level="look",
+                title=(
+                    f"{fall.move.symbol} fell {-fall.move.change:.0%} on "
+                    f"{fall.move.session.day} {fall.move.session:%B}"
+                ),
+                detail=(
+                    f"Held by the {accounts}. The algorithm leaves the last {skipped} sessions "
+                    "out of its ranking, so it does not sell because of this and may buy more."
+                ),
+                link="paper/overview",
+            )
+        )
+    return found
+
+
 def _undecided(facts: Facts) -> list[Notice]:
     unmet = [check for check in facts.readiness.progress if not check.passed]
     unsigned = [item for item in facts.readiness.signoffs if not item.current]
@@ -179,8 +212,8 @@ def _undecided(facts: Facts) -> list[Notice]:
 
 
 def notices(facts: Facts) -> list[Notice]:
-    """What is wrong first, then what is waiting on a decision."""
-    return [*_broken(facts), *_undecided(facts)]
+    """What is wrong, then what the market did, then what is waiting on a decision."""
+    return [*_broken(facts), *_fallen(facts.falls), *_undecided(facts)]
 
 
 def _ai_problem(state_dir: Path) -> str:
@@ -196,6 +229,7 @@ def _facts(risk: RiskEngine, state_dir: Path, now: datetime) -> Facts:
         late=overdue(prices, PaperStateStore(state_dir), now, expected_sessions(settings.lake)),
         feeds=feeds,
         books=books_under(state_dir).books,
+        falls=newest_falls(state_dir),
         database=_database.get(),
         ai_problem=_ai_problem(state_dir),
         live_armed=settings.env.is_live and bool(settings.live_enabled),

@@ -37,6 +37,7 @@ import { Badge, Card, Page, ReadState, type Tone } from "./ui";
 const LEVELS: Record<Notice["level"], { word: string; tone: Tone }> = {
   urgent: { word: "Act now", tone: "bad" },
   fix: { word: "Fix", tone: "warn" },
+  look: { word: "Look", tone: "warn" },
   decide: { word: "Your call", tone: "plain" },
 };
 

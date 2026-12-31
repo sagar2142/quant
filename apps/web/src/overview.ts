@@ -1,8 +1,9 @@
 /** What `/overview` answers, and where its links lead. */
 
 export interface Notice {
-  /** urgent: act now. fix: something is wrong. decide: only the owner can. */
-  level: "urgent" | "fix" | "decide";
+  /** urgent: act now. fix: something is wrong. look: the market did something
+   *  worth knowing. decide: only the owner can. */
+  level: "urgent" | "fix" | "look" | "decide";
   title: string;
   detail: string;
   /** A route without its leading hash, such as "system/evening". */
