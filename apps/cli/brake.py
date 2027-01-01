@@ -14,6 +14,14 @@ account is the one that runs in the evening, with 30, because only there is a
 holding large enough to be topped up after a fall.
 
 Dividends are left out of both accounts alike.
+
+**What it found, on 1 January 2027: not proven.** Shares that had just fallen
+earned 0.32% less the next day than the others held, with a t of -2.28 where
+-3 was asked for, and less clearly since 2024 than before. In the evening
+account it stopped 141 purchases and moved the yearly return from 4.6% to 4.8%,
+which is too little to tell from luck. So the brake is not switched on, and the
+question stays open. Another fall or another length is another question: trying
+them on these years until one clears would prove nothing.
 """
 
 from __future__ import annotations
