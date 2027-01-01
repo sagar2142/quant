@@ -22,10 +22,11 @@ import {
 } from "../format";
 import { useLivePrices, type LivePrices } from "../livePrices";
 import { useApi } from "../useApi";
+import { AiBadge, useAiCheck, viewOf } from "./AiView";
 import { Proof, type Evidence } from "./Proof";
 import { Badge, Card, Figure, ReadState, type Tone } from "./ui";
 
-interface Order {
+export interface Order {
   instrument_id: string;
   symbol: string;
   side: "BUY" | "SELL";
@@ -40,7 +41,7 @@ interface Order {
   reasons: string[];
 }
 
-interface Target {
+export interface Target {
   instrument_id: string;
   symbol: string;
   place: number;
@@ -50,7 +51,7 @@ interface Target {
   results_in_days: number | null;
 }
 
-interface Plan {
+export interface Plan {
   session: string;
   start: "paper" | "cash";
   capital: number;
@@ -265,6 +266,7 @@ function OrderRow({
 
 function Targets({ plan, live, onSecurity }: SectionProps) {
   const days = plan.lookback - plan.skip;
+  const check = useAiCheck();
   return (
     <Card title="What it wants to hold" aside={plural(plan.targets.length, "share")}>
       <div className="card-body">
@@ -285,6 +287,7 @@ function Targets({ plan, live, onSecurity }: SectionProps) {
               <th className="num">Now</th>
               <th className="num">Today</th>
               <th className="num">Results in</th>
+              <th>AI check</th>
             </tr>
           </thead>
           <tbody>
@@ -309,6 +312,9 @@ function Targets({ plan, live, onSecurity }: SectionProps) {
                   </td>
                   <td className="num">
                     {row.results_in_days === null ? "—" : plural(row.results_in_days, "day")}
+                  </td>
+                  <td>
+                    <AiBadge share={viewOf(check.data, plan.session, row.instrument_id)} />
                   </td>
                 </tr>
               );

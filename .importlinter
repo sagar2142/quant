@@ -53,6 +53,21 @@ forbidden_modules =
 ; MASTER_PLAN Appendix B: production credentials never enter AI research.
 
 
+[importlinter:contract:nothing-depends-on-ai]
+name = No order or number may depend on importing the AI plane
+type = forbidden
+source_modules =
+    core
+    data
+    quant
+    engine
+    trading
+forbidden_modules =
+    ai
+; What an AI says reaches the trading plane as a set of shares not to buy, put
+; there by apps. Nothing below can ask it anything.
+
+
 [importlinter:contract:risk-is-independent]
 name = Risk engine must not import strategies it polices
 type = forbidden

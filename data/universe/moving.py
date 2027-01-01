@@ -12,13 +12,69 @@ holds the two to the same answer.
 
 from __future__ import annotations
 
+from bisect import bisect_right
+from collections.abc import Collection
+from dataclasses import dataclass
+from datetime import datetime
+
 import numpy as np
 import numpy.typing as npt
 import polars as pl
 
+from core.clock import require_utc
+from core.instruments import InstrumentId
 from data.universe.pit import UniverseSpec
 
-__all__ = ["members_by_session"]
+__all__ = ["MovingList", "members_by_session", "moving_list"]
+
+
+@dataclass(frozen=True)
+class MovingList:
+    """The list of shares to choose from, as it was known at any moment.
+
+    Attributes:
+        known_from: When each list could first be read, oldest first. That is
+            when the day's prices were published and not when trading stopped.
+        lists: The members, most traded first.
+    """
+
+    known_from: tuple[datetime, ...]
+    lists: tuple[tuple[InstrumentId, ...], ...]
+
+    def at(self, moment: datetime) -> tuple[InstrumentId, ...]:
+        """The newest list published by `moment`. Empty before the first."""
+        published = bisect_right(self.known_from, require_utc(moment))
+        return self.lists[published - 1] if published else ()
+
+    @property
+    def everyone(self) -> tuple[InstrumentId, ...]:
+        """Every share that was ever on it, in name order."""
+        return tuple(sorted({name for members in self.lists for name in members}))
+
+    @property
+    def longest(self) -> int:
+        """The most shares there were to choose from at once."""
+        return max((len(members) for members in self.lists), default=0)
+
+    def only(self, names: Collection[InstrumentId]) -> MovingList:
+        """The same list with every other share struck out."""
+        kept = frozenset(names)
+        return MovingList(
+            self.known_from,
+            tuple(tuple(name for name in members if name in kept) for members in self.lists),
+        )
+
+
+def moving_list(panel: pl.DataFrame, spec: UniverseSpec) -> MovingList:
+    """`members_by_session`, dated by when each list could first be read."""
+    published = panel.group_by("event_time").agg(pl.col("receive_time").max()).sort("event_time")
+    chosen = members_by_session(panel, spec).group_by("event_time", maintain_order=True)
+    members = {day: tuple(names) for day, names in chosen.agg("instrument_id").iter_rows()}
+    # A session with nobody on the list is an empty list, not the one before it.
+    return MovingList(
+        known_from=tuple(published["receive_time"].to_list()),
+        lists=tuple(members.get(day, ()) for day in published["event_time"].to_list()),
+    )
 
 
 def members_by_session(panel: pl.DataFrame, spec: UniverseSpec) -> pl.DataFrame:

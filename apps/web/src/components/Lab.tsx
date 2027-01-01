@@ -328,13 +328,13 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
               <option value={3}>3x costs</option>
               <option value={5}>5x costs</option>
             </select>
-            <label className="analytics-check" title="Fetches splits and dividends for each stock, so the run starts later">
+            <label className="analytics-check" title="Fetches dividends for each stock, so the run starts later">
               <input
                 type="checkbox"
                 checked={actions}
                 onChange={(event) => setActions(event.target.checked)}
               />
-              Adjust for splits
+              Include dividends
             </label>
           </>
         ) : (
@@ -356,12 +356,11 @@ export function Lab({ apiBase = "/api" }: { apiBase?: string }) {
       <div className="analytics-body lab">
         {error ? <div className="analytics-note text-critical">{error}</div> : null}
 
-        {/* Corporate actions off means a split reads as a -50% day (§9). Said
-            here rather than buried in the result, because it changes what the
-            drawdown below means. */}
+        {/* Said here rather than buried in the result: without dividends every
+            share that pays one shows only the fall that follows it. */}
         {mode === "backtest" && !actions ? (
           <div className="analytics-note">
-            Splits are not adjusted for, so one in any holding will read as a price crash.
+            Dividends are left out, so the result will look a little worse than it was.
           </div>
         ) : null}
 

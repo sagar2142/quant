@@ -21,11 +21,11 @@ from decimal import Decimal
 import numpy as np
 import numpy.typing as npt
 
+from apps.cli.panels import Panel
 from apps.cli.runs import (
     SWEEP_LOOKBACK,
     SWEEP_SKIP,
     SWEEP_TOP_FRACTION,
-    Panel,
     SweepTooShortError,
     dropout_runner,
     factor_dropout_runner,

@@ -72,6 +72,9 @@ class DriftReport:
     #: outlier session is a specific incident to go and read, not a statistic.
     worst_session: date | None = None
     worst_gap: float = 0.0
+    #: Sessions between the first and the last that only the model traded. The
+    #: machine was off, and the two books chose at different times from then on.
+    missed: int = 0
     #: Why there is no number, when there is none.
     reason: str = ""
 
@@ -144,4 +147,5 @@ def compare_curves(
         # indexed from the second session onward.
         worst_session=shared[worst_index + 1] if difference.size else None,
         worst_gap=float(difference[worst_index]) if difference.size else 0.0,
+        missed=sum(shared[0] < day < shared[-1] and day not in paper for day in backtest),
     )

@@ -101,7 +101,23 @@ Start-ScheduledTask   -TaskName neutron-daily     # run it now
 powershell -ExecutionPolicy Bypass -File ops\deploy\install_daily_task.ps1 -Remove
 ```
 
-It fires on exchange holidays too, deliberately: the planner already treats an
+Trading waits for NSE's equity prices and for nothing else. When another file is
+late the paper accounts trade anyway, and the catch-up run asks for it again.
+
+**The AI check** at the end of the run uses the Claude Code program on this
+machine and the account it is signed in to, and counts towards that plan. It
+sends the symbols picked and public price figures about them, and nothing about
+any account. It is started with no tools except web search.
+
+```powershell
+python -m apps.cli.review --show     # exactly what it is told, without asking
+python -m apps.cli.review            # ask now; once a session, kept in paper\ai
+```
+
+Sign in with `claude` if it says it is not. `NEUTRON_AI_CHECK=0` in `.env`
+switches it off, and its account then trades as the daily one does.
+
+The task fires on exchange holidays too, deliberately: the planner already treats an
 unpublished session as a no-op, and keeping the holiday calendar in two places
 is how the two come to disagree.
 
@@ -161,10 +177,10 @@ python -m apps.cli.resolve --commit
 Run it without `--commit` first. Committing writes verdicts against the
 criteria registered beforehand, and that is the whole point of registering them.
 
-`backtest` and `validate` choose their shares once, from the newest session they
-may see, and trade that list from the start. That favours anything that buys past
-winners, because the list already contains the shares that later became popular.
-`ranking` chooses the list again every session, as the evening run does.
+Every backtest chooses its list of shares again each session, from what was known
+that evening, and ranks on prices with splits taken out. Results from before
+29 December 2026 did neither, and are too good: the evening algorithm showed
++18.5% a year to June 2025 and really made +4.6%.
 
 ---
 

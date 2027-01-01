@@ -33,6 +33,7 @@ interface Drift {
   tracking_error: number | null;
   worst_session: string | null;
   worst_gap: number | null;
+  missed: number;
   paper_ahead: boolean;
 }
 
@@ -131,7 +132,14 @@ export function BacktestCheck() {
                 note={formatDay(drift.worst_session, true)}
               />
             </dl>
-            {drift.paper_ahead && (
+            {drift.missed > 0 && (
+              <p className="ticket-message">
+                The evening run missed {drift.missed} sessions and the backtest traded them all, so
+                the two chose at different times. Until the run stops missing evenings, this gap
+                says more about that than about the backtest.
+              </p>
+            )}
+            {drift.paper_ahead && drift.missed === 0 && (
               <p className="ticket-message">
                 The simulation beat the backtest, which is a worse sign than trailing it. The
                 backtest was pessimistic in a way nobody designed, and that usually means the two

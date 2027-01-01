@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from pathlib import Path
@@ -29,7 +30,13 @@ NEAR_DAYS = 45
 
 
 def paper_trades(root: Path) -> list[Trade]:
-    return [
+    """The paper account's trades, in the shares it holds now.
+
+    A purchase before a 1:1 bonus becomes twice the shares at half the price, so
+    that a sale after it can be matched to what those shares cost.
+    """
+    store = PaperStateStore(root)
+    trades = [
         Trade(
             instrument_id=InstrumentId(row["instrument_id"]),
             side=Side(row["side"]),
@@ -37,8 +44,23 @@ def paper_trades(root: Path) -> list[Trade]:
             price=Decimal(row["price"]),
             day=date.fromisoformat(row["session"][:10]),
         )
-        for row in PaperStateStore(root).fill_history()
+        for row in store.fill_history()
     ]
+    for change in store.change_history():
+        old, new = Decimal(change["old_quantity"]), Decimal(change["quantity"])
+        ratio, name = new / old, InstrumentId(change["before"])
+        trades = [
+            replace(
+                trade,
+                instrument_id=InstrumentId(change["after"]),
+                quantity=trade.quantity * ratio,
+                price=trade.price / ratio,
+            )
+            if trade.instrument_id == name and trade.day < date.fromisoformat(change["session"])
+            else trade
+            for trade in trades
+        ]
+    return trades
 
 
 def live_trades() -> list[Trade] | None:
@@ -90,7 +112,9 @@ def run(argv: list[str] | None = None) -> int:
     for lot, days in turning_long_term(lots, utc_now().astimezone(IST).date()):
         print(f"    {lot.instrument_id} x{lot.quantity} turns long-term in {days} day(s)")
     print("\n  An estimate: before charges, cess, surcharge and anything held elsewhere.")
-    print("  Bonus issues and splits are not applied. Not a basis for a tax return.")
+    if args.live:
+        print("  Bonus issues and splits are not applied.")
+    print("  Not a basis for a tax return.")
     return 0
 
 

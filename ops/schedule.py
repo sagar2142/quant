@@ -64,9 +64,10 @@ class Feed:
     #: be known here rather than discovered per request.
     first_session: date
     description: str
-    #: Whether the evening's paper cycle has to wait for it. A feed only
-    #: research reads is reported when it fails and stops nothing.
-    required: bool = True
+    #: Whether the evening's paper cycle has to wait for it. It reads the equity
+    #: prices and nothing else, so a late file from anywhere else is fetched by
+    #: the next attempt and stops nothing.
+    required: bool = False
 
 
 FEEDS: tuple[Feed, ...] = (
@@ -75,6 +76,7 @@ FEEDS: tuple[Feed, ...] = (
         publishes_local=time(18, 30),
         first_session=date(2016, 1, 1),
         description="NSE equity bhavcopy",
+        required=True,
     ),
     Feed(
         name="bse",
@@ -102,7 +104,6 @@ FEEDS: tuple[Feed, ...] = (
         # The archive answers 404 before this.
         first_session=date(2020, 1, 1),
         description="NSE delivered quantities",
-        required=False,
     ),
 )
 

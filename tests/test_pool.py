@@ -17,6 +17,7 @@ import numpy as np
 import polars as pl
 import pytest
 
+from apps.cli.panels import Panel
 from apps.cli.pool import JobSpec, Workload, auto_workers, run_jobs
 from core.clock import UTC
 from core.instruments import AssetClass, Currency, Exchange, Instrument, InstrumentId
@@ -62,15 +63,17 @@ def workload() -> Workload:
             )
     history = pl.DataFrame(rows).sort(["event_time", "instrument_id"])
     return Workload(
-        history=history,
-        instruments={InstrumentId(n): instrument(n) for n in NAMES},
-        universe=tuple(InstrumentId(n) for n in NAMES),
+        Panel(
+            history=history,
+            instruments={InstrumentId(n): instrument(n) for n in NAMES},
+            universe=tuple(InstrumentId(n) for n in NAMES),
+        )
     )
 
 
 def momentum_jobs(workload: Workload) -> list[JobSpec]:
     return [
-        JobSpec(kind="momentum", lookback=lookback, skip=1, universe=workload.universe)
+        JobSpec(kind="momentum", lookback=lookback, skip=1, universe=workload.panel.universe)
         for lookback in (20, 25, 30, 35, 40, 45)
     ]
 
@@ -112,7 +115,7 @@ class TestParallelMatchesSequential:
 
     def test_dropout_subsets_are_identical(self, workload: Workload) -> None:
         spec = SamplingSpec(seed=7, samples=6, periods_per_year=252)
-        subsets = dropout_subsets(workload.universe, spec, drop_fraction=0.25)
+        subsets = dropout_subsets(workload.panel.universe, spec, drop_fraction=0.25)
         jobs = [
             JobSpec(kind="momentum", lookback=20, skip=1, universe=subset) for subset in subsets
         ]
@@ -128,7 +131,7 @@ class TestParallelMatchesSequential:
                 kind="placebo",
                 lookback=20,
                 skip=1,
-                universe=workload.universe,
+                universe=workload.panel.universe,
                 seed=seed,
                 n_names=3,
             )
@@ -183,7 +186,7 @@ class TestEmptyAndDegenerate:
         assert run_jobs([], workload, workers=3) == []
 
     def test_an_unknown_kind_is_refused(self, workload: Workload) -> None:
-        job = JobSpec(kind="wishful", lookback=20, skip=1, universe=workload.universe)
+        job = JobSpec(kind="wishful", lookback=20, skip=1, universe=workload.panel.universe)
         with pytest.raises(ValueError, match="unknown job kind"):
             run_jobs([job], workload, workers=1)
 

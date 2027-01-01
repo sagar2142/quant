@@ -324,7 +324,7 @@ export function App() {
         <AccountStrip vitals={vitals} />
 
         <main className="stage">
-          {workspace === "today" && <Today overview={overview} onGo={go} />}
+          {workspace === "today" && <Today overview={overview} onGo={go} onSecurity={study} />}
 
           {workspace === "markets" && <ChartWorkspace onTrade={trade} />}
 

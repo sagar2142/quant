@@ -59,4 +59,6 @@ def rebalance_due(state: PaperState, history: pl.DataFrame, every: int) -> bool:
 def book_name(args: argparse.Namespace) -> str:
     """What to call this account. The daily one keeps the name it started with."""
     every = args.rebalance_every
+    if args.with_ai:
+        return "paper-momentum-ai"
     return "paper-momentum" if every <= 1 else f"paper-momentum-{every}d"

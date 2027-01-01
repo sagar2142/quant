@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     #: question anyone should have to answer after the fact.
     broker: str = Field(default="groww")
 
+    #: Whether the evening run asks Claude to look over its choices. It uses the
+    #: Claude Code sign-in on this machine and counts towards that plan.
+    ai_check: bool = True
+
     #: Console API token. Empty means reads are open on loopback and the kill
     #: switch is disabled outright — an install that was never configured
     #: cannot release a halt, which is the fail-safe direction (§21).

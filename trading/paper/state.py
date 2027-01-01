@@ -32,6 +32,8 @@ from pathlib import Path
 from core.clock import require_utc, utc_now
 from core.instruments import InstrumentId
 from engine.accounting import Fill, Portfolio, Position
+from trading.paper.carry import Carried
+from trading.paper.logs import append_row, read_rows
 
 __all__ = ["PaperState", "PaperStateStore", "StateCorruptError"]
 
@@ -110,6 +112,7 @@ class PaperStateStore:
     state_name: str = "paper_state.json"
     log_name: str = "paper_equity.ndjson"
     fills_name: str = "paper_fills.ndjson"
+    changes_name: str = "paper_splits.ndjson"
 
     def __post_init__(self) -> None:
         self.root = Path(self.root)
@@ -194,8 +197,8 @@ class PaperStateStore:
         A row that changes parameters mid-run is also the thing worth seeing:
         the curve either side of it is two experiments, not one.
         """
-        self.root.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(
+        append_row(
+            self.log_path,
             {
                 "at": utc_now().isoformat(),
                 "session": session.isoformat(),
@@ -209,10 +212,8 @@ class PaperStateStore:
                 # sessions" was a human attestation for want of this one field;
                 # one clean day proves nothing, and nothing recorded the rest.
                 "reconciled": reconciled,
-            }
+            },
         )
-        with self.log_path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
 
     def append_fill(self, session: date, fill: Fill, symbol: str = "") -> None:
         """One NDJSON line per applied fill — the blotter's only source.
@@ -227,8 +228,8 @@ class PaperStateStore:
                 `instrument_id` is the key (§3.3), and a symbol resolved today
                 may not be the one this fill traded under.
         """
-        self.root.mkdir(parents=True, exist_ok=True)
-        line = json.dumps(
+        append_row(
+            self.fills_path,
             {
                 "at": fill.event_time.isoformat(),
                 "session": session.isoformat(),
@@ -238,27 +239,33 @@ class PaperStateStore:
                 "quantity": str(fill.quantity),
                 "price": str(fill.price),
                 "costs": str(fill.costs.total),
-            }
+            },
         )
-        with self.fills_path.open("a", encoding="utf-8") as handle:
-            handle.write(line + "\n")
+
+    def append_change(self, change: Carried) -> None:
+        """One NDJSON line per holding a split changed.
+
+        Beside the fills and not among them: nothing was traded. Without it the
+        fills add up to a different number of shares than the account holds,
+        and a sale cannot be matched to what the shares cost.
+        """
+        row = {
+            "session": change.session.isoformat(),
+            "before": str(change.before),
+            "after": str(change.after),
+            "old_quantity": str(change.old_quantity),
+            "quantity": str(change.quantity),
+            "cash": str(change.cash),
+        }
+        append_row(self.root / self.changes_name, row)
+
+    def change_history(self) -> list[dict[str, str]]:
+        """Every change to a holding that was not a trade, oldest first."""
+        return read_rows(self.root / self.changes_name)
 
     def fill_history(self, limit: int = 0) -> list[dict[str, str]]:
-        """Applied fills, oldest first. `limit` keeps only the most recent N.
-
-        A malformed line is skipped rather than raising: a blotter missing one
-        row is worth more than a screen that will not render.
-        """
-        if not self.fills_path.is_file():
-            return []
-        rows: list[dict[str, str]] = []
-        for line in self.fills_path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                rows.append(json.loads(line))
-            except json.JSONDecodeError:
-                continue
+        """Applied fills, oldest first. `limit` keeps only the most recent N."""
+        rows = read_rows(self.fills_path)
         return rows[-limit:] if limit > 0 else rows
 
     def equity_history(self) -> list[dict[str, object]]:

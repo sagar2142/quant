@@ -48,9 +48,9 @@ from pathlib import Path
 
 import polars as pl
 
-from apps.cli.backtest import build_universe, load_actions, load_panel, nse_instrument
+from apps.cli.backtest import load_actions, load_panel
+from apps.cli.panels import build_panel, with_dividends
 from core.config import settings
-from core.instruments import InstrumentId
 from data.store.bars import NoDataError
 from data.store.panel import PanelStore
 from engine.backtest import BacktestConfig, BacktestEngine
@@ -66,6 +66,10 @@ __all__ = ["DEFAULT_TOP", "SpecMismatchError", "format_report", "measure_drift",
 #: Universe size the paper cycle runs with, and so the one the model must use.
 #: A model ranking a different number of names holds different weights.
 DEFAULT_TOP = 30
+
+#: Sessions the model is given before the comparison opens: sixty for the list,
+#: the longest look back in use, and room to buy its first holding.
+SESSIONS_BEFORE = 140
 
 #: Fields a rebuild needs before it is the same strategy.
 #:
@@ -187,37 +191,32 @@ def strategy_from(spec: dict[str, object]) -> CrossSectionalMomentum:
 
 
 def backtest_curve(
-    history: pl.DataFrame,
-    panel: PanelStore,
-    spec: dict[str, object],
-    initial_cash: Decimal,
-    top: int,
+    history: pl.DataFrame, spec: dict[str, object], initial_cash: Decimal, top: int
 ) -> dict[date, float]:
-    """The same strategy over the same panel, as the model said it would go.
+    """The same strategy over the same sessions, as the model said it would go.
 
-    Corporate actions are on, as they are for any honest backtest: a split the
-    model ignores becomes a price gap it reads as a return, and the paper book
-    would be blamed for the difference.
+    It chooses from the list that stood each evening, as the paper book did.
+    Handing it today's list throughout made part of the gap the difference
+    between two lists.
     """
-    universe = build_universe(panel, top)
-    if not universe:
+    strategy = strategy_from(spec)
+    panel = build_panel(history, top)
+    if panel is None:
         return {}
-
-    symbols = dict(history.select("instrument_id", "symbol").unique().iter_rows())
-    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in universe}
+    panel = with_dividends(panel, load_actions(panel.instruments, panel.symbols))
     costs = NseEquityCostModel()
 
     engine = BacktestEngine(
-        strategy=strategy_from(spec),
+        strategy=strategy,
         market=MarketModel(
             cost_model=costs,
             fill_model=NextOpenFill(costs),
-            instruments=instruments,
-            actions=load_actions(instruments, symbols, enabled=True),
+            instruments=panel.instruments,
+            actions=panel.actions,
         ),
         config=BacktestConfig(initial_cash=initial_cash),
     )
-    curve = engine.run(history, universe=universe).equity_curve
+    curve = engine.run(panel.history, universe=panel.universe, shown=panel.shown).equity_curve
     if curve.is_empty():
         return {}
     return {
@@ -226,6 +225,18 @@ def backtest_curve(
             curve["event_time"].to_list(), curve["equity"].to_list(), strict=True
         )
     }
+
+
+def _from_before(history: pl.DataFrame, first: date) -> pl.DataFrame:
+    """Sessions from far enough back for the model to be invested by `first`.
+
+    Not the whole panel. The model is given the paper book's cash as of
+    `first`, and years of trading before then would leave it a different size
+    by the time the two are compared.
+    """
+    days = history["event_time"].dt.date()
+    earlier = days.filter(days < first).unique().sort().tail(SESSIONS_BEFORE)
+    return history if earlier.is_empty() else history.filter(days >= earlier[0])
 
 
 def measure_drift(
@@ -273,7 +284,7 @@ def measure_drift(
     opening = Decimal(str(paper[min(paper)]))
 
     try:
-        model = backtest_curve(history, panel, spec, opening, top)
+        model = backtest_curve(_from_before(history, min(paper)), spec, opening, top)
     except SpecMismatchError as exc:
         return DriftReport(sessions=len(paper), reason=str(exc))
     if not model:
@@ -312,7 +323,12 @@ def format_report(report: DriftReport) -> str:
     ]
     if report.worst_session is not None:
         lines.append(f"  worst session     : {report.worst_session}  {report.worst_gap:+.2%}")
-    if report.gap > 0:
+    if report.missed:
+        lines.append(f"  evenings missed   : {report.missed}, and the backtest traded them all")
+        lines.append("")
+        lines.append("  The two chose at different times, so this gap says more about the")
+        lines.append("  evenings the machine was off than about the backtest.")
+    elif report.gap > 0:
         lines.append("")
         lines.append("  The paper book beat the model, which is worse than trailing it.")
         lines.append("  The backtest was pessimistic in a way nobody designed, and that")

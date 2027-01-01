@@ -58,7 +58,7 @@ class Ranking:
 def rank_market(market: Market, args: argparse.Namespace) -> Ranking:
     strategy = build_strategy(args)
     assert isinstance(strategy, CrossSectionalMomentum)
-    view = latest_view(market.history, market.universe)
+    view = latest_view(market.signals, market.universe)
     scores = strategy.scores(view)
     held = {name: weight for name, weight in strategy(view).weights.items() if weight != 0}
     return Ranking(
@@ -76,7 +76,7 @@ def score_alone(market: Market, args: argparse.Namespace, name: InstrumentId) ->
     """What one share outside the running would have scored, on the same measure."""
     strategy = build_strategy(args)
     assert isinstance(strategy, CrossSectionalMomentum)
-    return strategy.scores(latest_view(market.history, (name,))).get(name)
+    return strategy.scores(latest_view(market.signals, (name,))).get(name)
 
 
 def preview(

@@ -14,13 +14,12 @@ from threading import Lock
 
 from apps.api.marks import _restricted
 from apps.api.panel_source import _lake_fingerprint, _panel
-from apps.cli.backtest import build_universe
 from apps.cli.paper import parse_args
 from apps.cli.paper_cycle import Market
+from apps.cli.paper_market import most_traded
 from apps.cli.paper_plan import Ranking, rank_market
-from core.config import settings
 from core.instruments import InstrumentId
-from data.store.panel import RESTRICTED_VENUE, PanelStore
+from data.store.panel import RESTRICTED_VENUE
 
 __all__ = ["Algorithm", "current_algorithm", "evening_args"]
 
@@ -52,7 +51,7 @@ _building = Lock()
 def _build(fingerprint: tuple[int, str], restricted: tuple[int, str]) -> Algorithm:
     del fingerprint, restricted  # cache identity only
     args = evening_args()
-    by_trading = build_universe(PanelStore(settings.lake), WHOLE_MARKET)
+    by_trading = most_traded(_panel(), WHOLE_MARKET)
     market = Market(_panel(), by_trading[: args.top], _restricted())
     return Algorithm(market, rank_market(market, args), by_trading)
 

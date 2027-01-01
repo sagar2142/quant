@@ -23,18 +23,14 @@ something else gets caught.
 
 from __future__ import annotations
 
-import argparse
 from dataclasses import dataclass
 from datetime import date
 
 import polars as pl
 
-from apps.cli.backtest import build_universe, nse_instrument
 from apps.cli.factor import ROUND_TRIP_COST
-from apps.cli.runs import MOMENTUM_TOP_FRACTION, Panel, run_cadence, run_strategy
-from core.config import settings
-from core.instruments import InstrumentId
-from data.store.panel import PanelStore
+from apps.cli.panels import build_panel
+from apps.cli.runs import MOMENTUM_TOP_FRACTION, run_cadence, run_strategy
 from engine.experiments.registry import HypothesisStatus
 from quant.math.metrics.performance import cagr, max_drawdown, sharpe_ratio
 from quant.research.factors import (
@@ -95,7 +91,6 @@ __all__ = [
     "MIN_T_STAT",
     "SKIP",
     "Verdict",
-    "cadence_panel",
     "conditioned_net_spread",
     "run_cadence_study",
     "run_sizing_study",
@@ -113,29 +108,12 @@ def threshold(criteria: dict[str, object], key: str, fallback: float) -> float:
         return fallback
 
 
-def cadence_panel(span: pl.DataFrame, args: argparse.Namespace) -> Panel | None:
-    """A tradable panel over one registered window.
-
-    The universe is built from the whole store rather than from the window, so
-    membership stays point-in-time correct: restricting it to names that traded
-    inside the window would select on having survived it.
-    """
-    store = PanelStore(args.lake if args.lake is not None else settings.lake, venue=args.venue)
-    universe = build_universe(store, CADENCE_UNIVERSE)
-    if not universe:
-        return None
-    symbols = dict(span.select("instrument_id", "symbol").unique().iter_rows())
-    instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in universe}
-    return Panel(history=span, instruments=instruments, universe=universe)
-
-
-def run_cadence_study(  # noqa: PLR0913, PLR0917 - a hypothesis, its cadence, and the data
+def run_cadence_study(
     history: pl.DataFrame,
     every: int,
     window: str,
     success: dict[str, object],
     kill: dict[str, object],
-    args: argparse.Namespace,
 ) -> Verdict:
     """Two backtests, identical but for how often the book is re-decided.
 
@@ -158,7 +136,7 @@ def run_cadence_study(  # noqa: PLR0913, PLR0917 - a hypothesis, its cadence, an
     if sessions < MIN_CADENCE_SESSIONS:
         return Verdict(HypothesisStatus.OPEN, f"{window} window has only {sessions} sessions")
 
-    panel = cadence_panel(span, args)
+    panel = build_panel(span, CADENCE_UNIVERSE)
     if panel is None:
         return Verdict(HypothesisStatus.OPEN, "universe is empty in this window")
 
@@ -193,7 +171,7 @@ def run_cadence_study(  # noqa: PLR0913, PLR0917 - a hypothesis, its cadence, an
     return Verdict(HypothesisStatus.OPEN, f"{reason} — clears its own criteria, needs the gauntlet")
 
 
-def run_sizing_study(history: pl.DataFrame, window: str, args: argparse.Namespace) -> Verdict:
+def run_sizing_study(history: pl.DataFrame, window: str) -> Verdict:
     """The same momentum book, at full size and scaled to steady volatility.
 
     Both arms hold the same names on the same days. Both claims have to hold:
@@ -202,7 +180,7 @@ def run_sizing_study(history: pl.DataFrame, window: str, args: argparse.Namespac
     """
     start, end = CADENCE_WINDOWS[window]
     span = history.filter(pl.col("event_time").dt.date().is_between(start, end))
-    panel = cadence_panel(span, args)
+    panel = build_panel(span, CADENCE_UNIVERSE)
     if panel is None or span["event_time"].n_unique() < MIN_CADENCE_SESSIONS:
         return Verdict(HypothesisStatus.OPEN, f"not enough of the {window} window to measure")
 
