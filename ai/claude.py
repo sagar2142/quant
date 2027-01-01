@@ -35,6 +35,10 @@ MOST_DOLLARS = "3"
 #: is left out without anybody remembering to.
 PRIVATE_PREFIXES = ("NEUTRON_", "GROWW_", "KITE_", "MONGODB_", "ALPACA_")
 
+#: Named here so a test can change it without changing `os.name`, which decides
+#: what kind of path the whole process makes.
+ON_WINDOWS = os.name == "nt"
+
 #: Where npm puts the program, from the folder its launcher is in. The launcher
 #: is a batch file, and those mangle an argument with a line break in it.
 NPM_PROGRAM = Path("node_modules/@anthropic-ai/claude-code/bin/claude.exe")
@@ -70,7 +74,7 @@ def find_program() -> str:
     found = shutil.which("claude")
     if found is None:
         raise NoAnswerError("Claude Code is not installed on this machine")
-    if os.name != "nt" or found.lower().endswith(".exe"):
+    if not ON_WINDOWS or found.lower().endswith(".exe"):
         return found
     program = Path(found).parent / NPM_PROGRAM
     if not program.is_file():

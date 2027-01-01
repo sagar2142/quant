@@ -204,10 +204,17 @@ class TestAsking:
 
     def test_a_batch_file_is_not_started(self, monkeypatch, tmp_path):
         """It would cut the question off at its first line break."""
-        monkeypatch.setattr(claude.os, "name", "nt")
-        monkeypatch.setattr(claude.shutil, "which", lambda _: str(tmp_path / "claude.CMD"))
+        launcher = tmp_path / "claude.CMD"
+        monkeypatch.setattr(claude, "ON_WINDOWS", True)
+        monkeypatch.setattr(claude.shutil, "which", lambda _: str(launcher))
         with pytest.raises(NoAnswerError, match="not the program"):
             claude.find_program()
+        program = tmp_path / claude.NPM_PROGRAM
+        program.parent.mkdir(parents=True)
+        program.touch()
+        assert claude.find_program() == str(program)
+        monkeypatch.setattr(claude, "ON_WINDOWS", False)
+        assert claude.find_program() == str(launcher)
 
     def test_not_installed(self, monkeypatch):
         monkeypatch.setattr(claude.shutil, "which", lambda _: None)
