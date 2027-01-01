@@ -161,6 +161,7 @@ python -m apps.cli.backtest --strategy momentum --top 30
 python -m apps.cli.backtest --strategy momentum --cost-multiple 3
 
 python -m apps.cli.ranking                            # the evening algorithm's own ranking
+python -m apps.cli.brake                              # whether it should stop buying after a crash
 python -m apps.cli.validate --top 30                  # the twelve-check gauntlet
 python -m apps.cli.terminal RELIANCE TCS INFY         # analytics without a browser
 ```

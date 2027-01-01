@@ -33,7 +33,15 @@ from quant.research.factors import FORWARD_HORIZONS
 from quant.research.ic import FactorReport, ICSummary, analyse_factor
 from quant.research.ranking import HeldBook, RankingRule, held_book, score_ranking
 
-__all__ = ["JUDGED_LIST", "RULE", "Measured", "judge_ranking", "measure", "run_ranking_study"]
+__all__ = [
+    "JUDGED_LIST",
+    "PAPER_LIST",
+    "RULE",
+    "Measured",
+    "judge_ranking",
+    "measure",
+    "run_ranking_study",
+]
 
 #: What the question was registered about. Written out and not read from the
 #: evening run's settings: changing those must not change what a verdict that

@@ -18,14 +18,14 @@ it as a rejection buries real rejections in noise.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 
 from core.instruments import Instrument, InstrumentId
 from engine.accounting import Portfolio
 
-__all__ = ["OrderPlanner", "SizingConfig"]
+__all__ = ["OrderPlanner", "SizingConfig", "without_buys"]
 
 
 @dataclass(frozen=True)
@@ -42,6 +42,17 @@ class SizingConfig:
     #: Cash held back when sizing buys, covering fees and the gap between the
     #: decision price and the fill price.
     cost_headroom: Decimal = Decimal("0.005")
+
+
+def without_buys(
+    orders: list[tuple[InstrumentId, Decimal]], names: Collection[InstrumentId]
+) -> list[tuple[InstrumentId, Decimal]]:
+    """`orders` with purchases of `names` left out. Sales of them stand.
+
+    Applied to orders that are already funded, so the money stays in cash. Left
+    out any earlier, keeping away from one share would buy more of another.
+    """
+    return [(name, quantity) for name, quantity in orders if quantity < 0 or name not in names]
 
 
 class OrderPlanner:

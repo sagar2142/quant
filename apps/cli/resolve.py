@@ -38,7 +38,9 @@ import uuid
 import polars as pl
 
 from apps.cli.backtest import load_panel
+from apps.cli.brake import run_brake_study
 from apps.cli.factor import ROUND_TRIP_COST
+from apps.cli.questions_fifth import BRAKE_QUESTION
 from apps.cli.questions_fourth import ALGORITHM_QUESTION
 from apps.cli.ranking import run_ranking_study
 from apps.cli.resolve_studies import (
@@ -130,6 +132,7 @@ TESTED_BY: dict[str, Factor | None] = {
     "A rise in the share of volume taken": Factor.DELIVERY_SHIFT,
     "Holding less of a momentum book": None,  # sizing, not selection
     ALGORITHM_QUESTION: None,  # a list chosen again every session
+    BRAKE_QUESTION: None,  # when not to buy, not what to hold
 }
 
 #: The question about how much to hold, and the window it committed to.
@@ -137,6 +140,9 @@ SIZING_BY: dict[str, str] = {"Holding less of a momentum book": "dev"}
 
 #: The evening algorithm's own ranking, on the list as it stood each session.
 RANKING_BY: frozenset[str] = frozenset({ALGORITHM_QUESTION})
+
+#: What the same algorithm should not buy.
+BRAKE_BY: frozenset[str] = frozenset({BRAKE_QUESTION})
 
 
 #: The momentum configuration both cadence questions were registered about:
@@ -247,6 +253,8 @@ def resolve_one(
 
     if statement.startswith(tuple(RANKING_BY)):
         return run_ranking_study(unlocked(history), success, kill)
+    if statement.startswith(tuple(BRAKE_BY)):
+        return run_brake_study(unlocked(history))
 
     sizing = next((v for k, v in SIZING_BY.items() if statement.startswith(k)), None)
     if sizing is not None:

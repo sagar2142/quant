@@ -28,7 +28,7 @@ from data.corpactions.inferred import adjust_for_inferred_splits
 from quant.math.stats.overlap import overlapping_t_stat
 from quant.research.ic import TRADING_DAYS
 
-__all__ = ["HeldBook", "RankingRule", "held_book", "score_ranking"]
+__all__ = ["HeldBook", "RankingRule", "held_book", "mark_held", "score_ranking"]
 
 
 @dataclass(frozen=True)
@@ -124,16 +124,12 @@ def score_ranking(
     )
 
 
-def held_book(scored: pl.DataFrame, rule: RankingRule, round_trip: float) -> HeldBook | None:
-    """What holding the top of the ranking earned over holding the list.
+def mark_held(scored: pl.DataFrame, rule: RankingRule) -> pl.DataFrame:
+    """`scored` with a `held` column: whether the algorithm would hold the share.
 
-    Every share swapped out and in pays one round trip on its part of the
-    account. The list pays nothing, which favours it.
-
-    Returns:
-        None when there are too few sessions to compare.
+    The newest sessions are left out, where what happened next is not known.
     """
-    placed = (
+    return (
         scored.drop_nulls("next_day")
         .sort(["event_time", "signal", "instrument_id"], descending=[False, True, False])
         .with_columns(
@@ -145,6 +141,18 @@ def held_book(scored: pl.DataFrame, rule: RankingRule, round_trip: float) -> Hel
         )
         .with_columns((pl.col("place") < pl.col("places")).alias("held"))
     )
+
+
+def held_book(scored: pl.DataFrame, rule: RankingRule, round_trip: float) -> HeldBook | None:
+    """What holding the top of the ranking earned over holding the list.
+
+    Every share swapped out and in pays one round trip on its part of the
+    account. The list pays nothing, which favours it.
+
+    Returns:
+        None when there are too few sessions to compare.
+    """
+    placed = mark_held(scored, rule)
     held = placed.filter("held")
     if held["event_time"].n_unique() <= 1:
         return None

@@ -95,14 +95,13 @@ class TestMapping:
         score is picked up by something that can, or it is silently OPEN for
         ever.
         """
-        from apps.cli.resolve import CADENCE_BY, RANKING_BY, SIZING_BY, STUDIED_BY
+        from apps.cli.resolve import BRAKE_BY, CADENCE_BY, RANKING_BY, SIZING_BY, STUDIED_BY
 
         unmappable = [k for k, v in TESTED_BY.items() if v is None]
         assert unmappable, "the marker is load-bearing; something should be using it"
         for prefix in unmappable:
-            routed = any(
-                prefix.startswith(k) for k in (*STUDIED_BY, *CADENCE_BY, *SIZING_BY, *RANKING_BY)
-            )
+            studies = (*STUDIED_BY, *CADENCE_BY, *SIZING_BY, *RANKING_BY, *BRAKE_BY)
+            routed = any(prefix.startswith(k) for k in studies)
             assert routed, f"{prefix} has no test at all"
 
 

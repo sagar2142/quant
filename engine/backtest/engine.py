@@ -31,6 +31,7 @@ byte-identical equity curves, which is the M3 gate.
 
 from __future__ import annotations
 
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from decimal import Decimal
 
@@ -54,7 +55,7 @@ from engine.backtest.execution import execute_order
 from engine.backtest.fills import FillModel
 from engine.backtest.ledger import equity_row, marks_from, safe_equity
 from engine.backtest.overnight import apply_overnight, in_new_shares
-from engine.backtest.sizing import OrderPlanner, SizingConfig
+from engine.backtest.sizing import OrderPlanner, SizingConfig, without_buys
 from engine.backtest.slices import (
     rows_by_instrument,
     session_bounds,
@@ -64,6 +65,18 @@ from engine.costs.model import CostModel
 from quant.strategies.base import MarketView, Strategy, partition_by_instrument
 
 __all__ = ["BacktestEngine"]
+
+
+def _allowed(
+    result: BacktestResult,
+    planned: list[tuple[InstrumentId, Decimal]],
+    barred: Collection[InstrumentId],
+) -> list[tuple[InstrumentId, Decimal]]:
+    """The planned orders less any purchase of a barred share, both counted."""
+    orders = without_buys(planned, barred)
+    result.orders_held_back += len(planned) - len(orders)
+    result.orders_generated += len(orders)
+    return orders
 
 
 class BacktestEngine:
@@ -114,6 +127,7 @@ class BacktestEngine:
         history: pl.DataFrame,
         universe: tuple[InstrumentId, ...] | None = None,
         shown: Shown | None = None,
+        no_buys: Mapping[datetime, Collection[InstrumentId]] | None = None,
     ) -> BacktestResult:
         """Replay `history` bar by bar.
 
@@ -124,6 +138,8 @@ class BacktestEngine:
                 Where the list moves, everything that was ever on it.
             shown: What the strategy sees when it is not simply `history` and
                 `universe`: prices with splits taken out, a list that changes.
+            no_buys: Shares not to be bought, by the session decided on. May
+                use that session's close: the order goes in the next morning.
 
         Raises:
             ValueError: if required columns are missing or history is empty.
@@ -259,8 +275,8 @@ class BacktestEngine:
             # Sizing still uses the session's own marks: a name with no bar
             # today cannot be traded today, and pricing an order off a stale
             # close would be an order at a price that does not exist.
-            orders = self.planner.plan(portfolio, targets.weights, marks, equity)
-            result.orders_generated += len(orders)
+            planned = self.planner.plan(portfolio, targets.weights, marks, equity)
+            orders = _allowed(result, planned, (no_buys or {}).get(decision_ts, ()))
             rebased = apply_overnight(
                 self.actions,
                 portfolio,
