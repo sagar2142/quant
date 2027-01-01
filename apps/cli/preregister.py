@@ -37,6 +37,7 @@ import argparse
 import sys
 
 from apps.cli.question import question, standard_kill, standard_success
+from apps.cli.questions_fifth import FIFTH_ROUND
 from apps.cli.questions_fourth import FOURTH_ROUND
 from apps.cli.questions_second import SECOND_ROUND
 from apps.cli.questions_third import THIRD_ROUND
@@ -259,6 +260,7 @@ ALL_QUESTIONS: tuple[Hypothesis, ...] = (
     *SECOND_ROUND,
     *THIRD_ROUND,
     *FOURTH_ROUND,
+    *FIFTH_ROUND,
 )
 
 

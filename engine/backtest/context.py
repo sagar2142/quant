@@ -114,6 +114,8 @@ class BacktestResult:
     strategy_fingerprint: dict[str, object]
     bars_processed: int = 0
     orders_generated: int = 0
+    #: Purchases left out because the caller said not to buy that share then.
+    orders_held_back: int = 0
     orders_filled: int = 0
     #: Something went wrong: an illegal state, an accounting refusal. Should be
     #: zero in a healthy run, which is why it is a golden-number assertion.
