@@ -20,7 +20,8 @@ from functools import cached_property
 import polars as pl
 
 from apps.cli.panels import nse_instrument
-from apps.cli.paper_book import build_strategy, rebalance_due
+from apps.cli.paper_book import rebalance_due, strategy_for
+from apps.cli.paper_earnings import MINUTES
 from apps.cli.paper_market import (
     SESSIONS_READ,
     Prices,
@@ -35,7 +36,8 @@ from apps.cli.paper_market import (
 from core.instruments import Instrument, InstrumentId
 from data.corpactions.continuity import Continuity, follow_companies
 from engine.costs.india import NseEquityCostModel
-from quant.analytics.clusters import assign_clusters
+from quant.analytics.clusters import CLUSTER_WINDOW, MIN_OBS_PER_NAME, assign_clusters
+from quant.strategies.base import Strategy
 from trading.execution.broker import BrokerPosition, PaperBroker
 from trading.paper.carry import carry_over
 from trading.paper.session import CycleInputs, CycleReport, PaperSession
@@ -118,17 +120,31 @@ def rebuild_broker(state: PaperState, instruments: dict[InstrumentId, Instrument
     return broker
 
 
+def _compared(
+    covered: tuple[InstrumentId, ...], wanted: tuple[InstrumentId, ...]
+) -> tuple[InstrumentId, ...]:
+    """The shares to look for groups among, for the limit on any one group.
+
+    Past a few dozen there are too few days to say which move together, and the
+    limit would go unchecked. Then only the shares to be held are compared: what
+    the account will own once tonight's sales are done.
+    """
+    return covered if len(covered) <= CLUSTER_WINDOW / MIN_OBS_PER_NAME else wanted
+
+
 def run_cycle_for(
     state: PaperState,
     market: Market,
     args: argparse.Namespace,
     no_buys: frozenset[InstrumentId] = frozenset(),
+    strategy: Strategy | None = None,
 ) -> CycleReport:
     """Run one cycle. Moves `state.portfolio` and saves nothing.
 
     Args:
         no_buys: Shares to leave out of tonight's purchases. Only the account
             that listens to the AI check passes any.
+        strategy: The account's own, when the caller has already built it.
     """
     trade = rebalance_due(state, market.history, args.rebalance_every)
     prices = market.prices
@@ -154,7 +170,7 @@ def run_cycle_for(
     covered = dict.fromkeys((*market.universe, *held))
     instruments = {InstrumentId(i): nse_instrument(i, symbols.get(i, i)) for i in covered}
 
-    strategy = build_strategy(args)
+    strategy = strategy or strategy_for(args, state, market.history)
     weights = strategy(latest_view(market.signals, market.universe))
 
     if trade and args.rebalance_every > 1:
@@ -183,9 +199,12 @@ def run_cycle_for(
             # has been configured and enforced since the risk engine was
             # written, and was skipped on every order ever placed because
             # nothing supplied a cluster to check.
-            clusters=assign_clusters(market.signals, tuple(instruments)),
+            clusters=assign_clusters(
+                market.signals, _compared(tuple(instruments), tuple(weights.weights))
+            ),
             no_buys=no_buys,
             trade=trade,
+            minutes=MINUTES if args.earnings else 1,
         ),
         # Broker is rebuilt fresh each run, so its fill log starts empty and
         # the persisted marker must not be applied to it.

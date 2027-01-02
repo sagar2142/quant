@@ -22,11 +22,13 @@ from pydantic import BaseModel
 from apps.api.auth import ReadAccess
 from apps.api.marks import _symbol_map
 from apps.cli.paper_compare import MIN_SHARED, compare, find_books
+from apps.cli.paper_earnings import newest_against
 from apps.cli.tax import paper_trades, turning_long_term
 from core.calendars import IST
 from core.clock import utc_now
 from engine.tax_lots import TaxRates, match_lots, summarise_years
 from trading.paper.state import PaperStateStore, StateCorruptError
+from trading.risk.limits import DrawdownLadder
 
 __all__ = ["MAIN_BOOK", "BooksResponse", "TaxResponse", "book_store", "build_paper_books_router"]
 
@@ -40,6 +42,14 @@ class SharedSpan(BaseModel):
     growth: float
     worst_fall: float
     fees: float
+
+
+class ListSpan(BaseModel):
+    """A book beside the average of the shares it chose from."""
+
+    since: date
+    account: float
+    average: float
 
 
 class BookSummary(BaseModel):
@@ -57,8 +67,14 @@ class BookSummary(BaseModel):
     last_session: str | None
     halted: bool
     halt_reason: str
+    #: How far under its best it closed, as a fraction. None before it has traded.
+    below_best: float | None = None
+    #: Far enough under that the risk checks refuse every order it makes.
+    refused: bool = False
     #: None when the books share no session, so there is nothing to compare.
     shared: SharedSpan | None
+    #: Only for the book that is judged this way, and only on its newest session.
+    against_list: ListSpan | None = None
 
 
 class BooksResponse(BaseModel):
@@ -108,19 +124,29 @@ def book_store(root: Path, book: str) -> PaperStateStore:
     raise HTTPException(status_code=404, detail=f"there is no paper book called {book!r}")
 
 
-def _halt(store: PaperStateStore) -> tuple[bool, str]:
+def _halt(store: PaperStateStore) -> tuple[bool, str, Decimal]:
+    """Whether it is halted, why, and the most it has ever been worth."""
     try:
         state = store.restore()
     except StateCorruptError as exc:
-        return True, str(exc)
-    return state.halted, state.halt_reason
+        return True, str(exc), Decimal(0)
+    return state.halted, state.halt_reason, state.peak_equity
+
+
+def _against(store: PaperStateStore, newest: str | None) -> ListSpan | None:
+    found = newest_against(store)
+    if found is None or found.session.isoformat() != newest:
+        return None
+    return ListSpan(since=found.since, account=found.account, average=found.average)
 
 
 def _summary(store: PaperStateStore, book: str, shared: SharedSpan | None) -> BookSummary:
     rows = store.equity_history()
     equity = [Decimal(str(row["equity"])) for row in rows]
     change = equity[-1] - equity[-2] if len(equity) > 1 else None
-    halted, reason = _halt(store)
+    halted, reason, best = _halt(store)
+    below = equity[-1] / best - 1 if equity and best > 0 else None
+    last = str(rows[-1]["session"])[:10] if rows else None
     return BookSummary(
         book=book,
         strategy=str(rows[-1].get("strategy") or "") if rows else "",
@@ -131,10 +157,13 @@ def _summary(store: PaperStateStore, book: str, shared: SharedSpan | None) -> Bo
         fees_paid=float(Decimal(str(rows[-1]["fees_paid"]))) if rows else None,
         cycles=len(rows),
         first_session=str(rows[0]["session"])[:10] if rows else None,
-        last_session=str(rows[-1]["session"])[:10] if rows else None,
+        last_session=last,
         halted=halted,
         halt_reason=reason,
+        below_best=None if below is None else float(below),
+        refused=below is not None and DrawdownLadder().halts_at(below),
         shared=shared,
+        against_list=_against(store, last),
     )
 
 

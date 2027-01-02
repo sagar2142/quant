@@ -32,6 +32,13 @@ export interface PaperBook {
   halt_reason: string;
   /** Over the sessions both books traded. Null until there are two. */
   shared: { growth: number; worst_fall: number; fees: number } | null;
+  /** How far under its best it closed, as a fraction. */
+  below_best: number | null;
+  /** So far under that the risk checks refuse every order it makes. */
+  refused: boolean;
+  /** Beside the average of the shares it chose from. Only the earnings book
+   *  is judged this way. */
+  against_list: { since: string; account: number; average: number } | null;
 }
 
 export interface PaperBooks {
@@ -84,6 +91,7 @@ export const BOOK_NAMES: Record<string, string> = {
   main: "Daily book",
   monthly: "Monthly book",
   ai: "AI-checked book",
+  earnings: "Earnings book",
 };
 
 export function bookName(book: string): string {

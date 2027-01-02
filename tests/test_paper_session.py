@@ -189,9 +189,13 @@ class TestBetweenRebalances:
         assert store.restore().last_rebalance == day
 
     def test_the_first_account_keeps_its_name(self):
-        assert book_name(argparse.Namespace(rebalance_every=1, with_ai=False)) == "paper-momentum"
         assert (
-            book_name(argparse.Namespace(rebalance_every=21, with_ai=False)) == "paper-momentum-21d"
+            book_name(argparse.Namespace(rebalance_every=1, with_ai=False, earnings=False))
+            == "paper-momentum"
+        )
+        assert (
+            book_name(argparse.Namespace(rebalance_every=21, with_ai=False, earnings=False))
+            == "paper-momentum-21d"
         )
 
 
@@ -463,7 +467,13 @@ class TestHeldNamesStayMarkable:
         )
 
         args = argparse.Namespace(
-            lookback=60, skip=5, gross=Decimal("0.9"), top=1, lake=None, rebalance_every=1
+            lookback=60,
+            skip=5,
+            gross=Decimal("0.9"),
+            top=1,
+            lake=None,
+            rebalance_every=1,
+            earnings=False,
         )
         # The universe contains only the ranked name; the held one has dropped.
         market = Market(history, (InstrumentId(ranked),), pl.DataFrame())

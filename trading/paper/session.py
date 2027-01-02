@@ -50,6 +50,7 @@ from engine.costs.model import CostModel, TradeContext
 from trading.execution.broker import BrokerAdapter, BrokerError
 from trading.execution.orders import Order, TradingMode
 from trading.paper.carry import Carried
+from trading.paper.in_flight import InFlight, cluster_exposure
 from trading.reconcile.positions import ReconciliationReport, reconcile_positions
 from trading.risk.engine import RiskEngine, RiskVerdict
 from trading.risk.limits import PortfolioState, ProposedOrder
@@ -94,6 +95,9 @@ class CycleInputs:
     #: False on a session between rebalances: the book is valued and reconciled
     #: and nothing is ordered.
     trade: bool = True
+    #: Minutes the orders may be spread over. The risk engine allows so many a
+    #: minute, and those past the last minute's share are still refused.
+    minutes: int = 1
 
 
 @dataclass(frozen=True)
@@ -127,6 +131,8 @@ class CycleReport:
     unpriced: list[InstrumentId] = field(default_factory=list)
     #: Purchases left out because of `CycleInputs.no_buys`.
     held_back: list[InstrumentId] = field(default_factory=list)
+    #: Purchases there was no money left for once the others' costs were paid.
+    unaffordable: list[InstrumentId] = field(default_factory=list)
     submitted: int = 0
     fills_applied: int = 0
     #: The fills themselves, in the order the broker reported them. Carried so
@@ -156,6 +162,7 @@ class CycleReport:
         lines.extend(b.format() for b in self.blocked)
         lines.extend(f"  NOT TRADED {i}: no price this session" for i in self.unpriced)
         lines.extend(f"  HELD BACK {i}: marked not to buy" for i in self.held_back)
+        lines.extend(f"  NOT BOUGHT {i}: no cash left after costs" for i in self.unaffordable)
         lines.extend(f"  BROKER REJECT {r}" for r in self.broker_rejects)
         if self.reconciliation is not None:
             state = "clean" if self.reconciliation.is_clean else "BREAKS FOUND"
@@ -164,26 +171,6 @@ class CycleReport:
         if self.should_halt:
             lines.append("  ** HALT: unexplained break — no further cycles until cleared **")
         return "\n".join(lines)
-
-
-def _cluster_exposure(
-    notionals: dict[InstrumentId, Decimal], clusters: dict[InstrumentId, str]
-) -> dict[str, Decimal]:
-    """Exposure per correlation group, from the same notionals the position
-    limit reads.
-
-    Derived rather than tracked separately: a second running total of the same
-    book is a second thing to drift, and the concentration limit disagreeing
-    with the position limit about what is held would be worse than having
-    neither.
-    """
-    exposure: dict[str, Decimal] = {}
-    for instrument_id, notional in notionals.items():
-        group = clusters.get(instrument_id)
-        if not group:
-            continue
-        exposure[group] = exposure.get(group, Decimal(0)) + notional
-    return exposure
 
 
 class PaperSession:
@@ -255,11 +242,15 @@ class PaperSession:
         # without this, thirty orders are each judged against the same stale
         # book while their sum breaches gross exposure. An order in flight
         # consumes risk budget the moment it is sent, in paper and live alike.
-        in_flight: dict[InstrumentId, Decimal] = {}
-        for instrument_id, delta in deltas:
+        in_flight = InFlight(portfolio, self.planner, self.cost_model, inputs.adv)
+        for instrument_id, wanted_delta in deltas:
             if instrument_id in report.held_back:
                 continue
             price = inputs.marks[instrument_id]
+            delta = in_flight.payable(instrument_id, wanted_delta, price)
+            if delta == 0:
+                report.unaffordable.append(instrument_id)
+                continue
             state = self._risk_state(portfolio, inputs, opening_equity, peak, in_flight)
             proposed = self._proposed(
                 instrument_id, delta, price, inputs.clusters, inputs.days_to_results
@@ -269,8 +260,7 @@ class PaperSession:
                 report.blocked.append(BlockedOrder(instrument_id, delta, verdict))
                 continue
             if self._submit(instrument_id, delta, price, report):
-                notional = delta * price * self.instruments[instrument_id].multiplier
-                in_flight[instrument_id] = in_flight.get(instrument_id, Decimal(0)) + notional
+                in_flight.sent(instrument_id, delta, price)
 
         report.fill_marker = self._apply_fills(portfolio, inputs, report)
         report.closing_equity = portfolio.equity(inputs.marks)
@@ -305,7 +295,7 @@ class PaperSession:
         inputs: CycleInputs,
         opening_equity: Decimal,
         peak: Decimal,
-        in_flight: dict[InstrumentId, Decimal],
+        in_flight: InFlight,
     ) -> PortfolioState:
         """Snapshot for the risk engine, rebuilt before every order.
 
@@ -317,7 +307,7 @@ class PaperSession:
             for instrument_id, position in portfolio.positions.items()
             if not position.is_flat and instrument_id in inputs.marks
         }
-        for instrument_id, notional in in_flight.items():
+        for instrument_id, notional in in_flight.notional.items():
             notionals[instrument_id] = notionals.get(instrument_id, Decimal(0)) + notional
         return PortfolioState(
             equity=portfolio.equity(inputs.marks),
@@ -327,12 +317,17 @@ class PaperSession:
             positions=notionals,
             # Exposure per correlation group, summed from the same notionals the
             # position limit sees, so the two cannot disagree about the book.
-            clusters=_cluster_exposure(notionals, inputs.clusters),
+            clusters=cluster_exposure(notionals, inputs.clusters),
             open_orders=0,  # paper fills instantly; nothing rests at the venue
-            orders_this_minute=len(in_flight),
+            orders_this_minute=self._this_minute(len(in_flight.notional), inputs.minutes),
             last_prices=inputs.marks,
             adv=inputs.adv,
         )
+
+    def _this_minute(self, sent: int, minutes: int) -> int:
+        """How many of the orders sent so far fall in the current minute."""
+        limit = self.risk.limits.max_orders_per_minute
+        return sent - limit * min(sent // limit, minutes - 1)
 
     def _submit(
         self,

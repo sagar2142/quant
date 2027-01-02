@@ -27,10 +27,19 @@ from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
 
+import polars as pl
+
 from apps.cli.ai_notes import note_for, too_late
 from apps.cli.backtest import load_panel
-from apps.cli.paper_book import book_name, build_strategy
+from apps.cli.paper_book import book_name, strategy_for
 from apps.cli.paper_cycle import Market, run_cycle_for
+from apps.cli.paper_earnings import (
+    CHOICES,
+    EVERY,
+    TooFewScoresError,
+    against_list,
+    keep_against,
+)
 from apps.cli.paper_market import SESSIONS_READ, most_traded, restricted_bars
 from core.clock import utc_now
 from core.config import settings
@@ -77,6 +86,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="Do not buy what tonight's AI check says to avoid. Give it its own --state-dir.",
     )
+    parser.add_argument(
+        "--earnings",
+        action="store_true",
+        help=(
+            "Hold the best earnings surprises by the rules they were tested with, "
+            "whatever the options above say. Give it its own --state-dir."
+        ),
+    )
     parser.add_argument("--lake", default=None)
     parser.add_argument("--state-dir", type=Path, default=Path("paper"))
     parser.add_argument(
@@ -89,6 +106,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         # Nothing would have enough history to rank, and a book with nothing
         # chosen is a book that sells everything.
         parser.error(f"--lookback must be under {SESSIONS_READ} sessions")
+    if args.earnings:
+        if args.with_ai:
+            parser.error("--with-ai is for the accounts that trade on past return")
+        args.top, args.rebalance_every = CHOICES, EVERY
     return args
 
 
@@ -123,6 +144,14 @@ def resume_state(store: PaperStateStore, args: argparse.Namespace) -> PaperState
         state = load_or_create_state(store, book_name(args), args.cash)
     except StateCorruptError as exc:
         print(exc)
+        return None
+
+    if state.strategy_id != book_name(args):
+        # Two accounts in one folder would sell each other's shares.
+        print(
+            f"{store.root} holds the account {state.strategy_id!r} and this is "
+            f"{book_name(args)!r}: give it a --state-dir of its own"
+        )
         return None
 
     if state.cycles and state.last_cycle_at is None:
@@ -322,11 +351,26 @@ def run(argv: list[str] | None = None) -> int:
         return 1
 
     market = Market(history, members, restricted_bars(panel.root))
-    strategy = build_strategy(args)
+    try:
+        strategy = strategy_for(args, state, history)
+    except TooFewScoresError as exc:
+        print(exc)
+        return 1
     print(f"strategy      : {strategy.name} {strategy.spec.parameters}")
-    report = run_cycle_for(state, market, args, objections(args, session_stamp.date()))
+    report = run_cycle_for(state, market, args, objections(args, session_stamp.date()), strategy)
     print(report.format())
-    return persist_outcome(store, state, report, alerts, strategy)
+    code = persist_outcome(store, state, report, alerts, strategy)
+    if args.earnings:
+        show_against(store, history)
+    return code
+
+
+def show_against(store: PaperStateStore, history: pl.DataFrame) -> None:
+    """Print and keep how the earnings account stands beside its list."""
+    found = against_list(store, history)
+    if found is not None:
+        keep_against(store, found)
+        print(found.format())
 
 
 if __name__ == "__main__":
