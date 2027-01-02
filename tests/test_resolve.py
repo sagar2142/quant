@@ -95,14 +95,34 @@ class TestMapping:
         score is picked up by something that can, or it is silently OPEN for
         ever.
         """
-        from apps.cli.resolve import BRAKE_BY, CADENCE_BY, RANKING_BY, SIZING_BY, STUDIED_BY
+        from apps.cli.resolve import (
+            BRAKE_BY,
+            CADENCE_BY,
+            ELSEWHERE_BY,
+            RANKING_BY,
+            SIZING_BY,
+            STUDIED_BY,
+        )
 
         unmappable = [k for k, v in TESTED_BY.items() if v is None]
         assert unmappable, "the marker is load-bearing; something should be using it"
         for prefix in unmappable:
-            studies = (*STUDIED_BY, *CADENCE_BY, *SIZING_BY, *RANKING_BY, *BRAKE_BY)
+            own = (*STUDIED_BY, *CADENCE_BY, *SIZING_BY, *RANKING_BY, *BRAKE_BY)
+            studies = (*own, *ELSEWHERE_BY)
             routed = any(prefix.startswith(k) for k in studies)
             assert routed, f"{prefix} has no test at all"
+
+    def test_a_question_asked_once_is_left_open_and_says_what_answers_it(self):
+        """`resolve` runs as often as anyone likes, so it must not answer one
+        whose whole worth is that it is asked a single time."""
+        from apps.cli.questions_sixth import SIXTH_ROUND
+        from apps.cli.resolve import parse_args, resolve_one
+
+        (question,) = SIXTH_ROUND
+        verdict = resolve_one(pl.DataFrame(), question.statement, {}, {}, parse_args([]))
+        assert verdict is not None
+        assert verdict.status is HypothesisStatus.OPEN
+        assert "apps.cli.final_verdict" in verdict.reason
 
 
 class TestJudgement:

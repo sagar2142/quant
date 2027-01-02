@@ -42,6 +42,7 @@ from apps.cli.brake import run_brake_study
 from apps.cli.factor import ROUND_TRIP_COST
 from apps.cli.questions_fifth import BRAKE_QUESTION
 from apps.cli.questions_fourth import ALGORITHM_QUESTION
+from apps.cli.questions_sixth import FAIR_QUESTION
 from apps.cli.ranking import run_ranking_study
 from apps.cli.resolve_studies import (
     CADENCE_WINDOWS,
@@ -133,6 +134,7 @@ TESTED_BY: dict[str, Factor | None] = {
     "Holding less of a momentum book": None,  # sizing, not selection
     ALGORITHM_QUESTION: None,  # a list chosen again every session
     BRAKE_QUESTION: None,  # when not to buy, not what to hold
+    FAIR_QUESTION: None,  # asked once, by apps.cli.final_verdict
 }
 
 #: The question about how much to hold, and the window it committed to.
@@ -143,6 +145,9 @@ RANKING_BY: frozenset[str] = frozenset({ALGORITHM_QUESTION})
 
 #: What the same algorithm should not buy.
 BRAKE_BY: frozenset[str] = frozenset({BRAKE_QUESTION})
+
+#: Questions this command leaves alone, and what answers them.
+ELSEWHERE_BY: dict[str, str] = {FAIR_QUESTION: "asked once, by python -m apps.cli.final_verdict"}
 
 
 #: The momentum configuration both cadence questions were registered about:
@@ -266,7 +271,8 @@ def resolve_one(
 
     study = next((v for k, v in STUDIED_BY.items() if statement.startswith(k)), None)
     if study is None:
-        return Verdict(HypothesisStatus.OPEN, "no test exists for this")
+        where = (v for k, v in ELSEWHERE_BY.items() if statement.startswith(k))
+        return Verdict(HypothesisStatus.OPEN, next(where, "no test exists for this"))
     return run_study(history, *study)
 
 
