@@ -61,11 +61,13 @@ class Continuity:
     now_called: dict[InstrumentId, InstrumentId]
 
 
-def follow_companies(panel: pl.DataFrame) -> Continuity:
+def follow_companies(panel: pl.DataFrame, keep_factor: bool = False) -> Continuity:
     """Join each company's history across splits and changes of identifier.
 
     Args:
         panel: Prices as traded, with `symbol` and `instrument_id`.
+        keep_factor: Leave `split_factor` on `adjusted`. Anything per share that
+            is joined on afterwards needs it to be put on the same basis.
     """
     if panel.is_empty():
         return Continuity(panel, panel, CorporateActionBook([]), {})
@@ -86,6 +88,7 @@ def follow_companies(panel: pl.DataFrame) -> Continuity:
     adjusted = traded.with_columns(
         *[(pl.col(c) * factor).alias(c) for c in PRICES if c in traded.columns],
         (pl.col("volume") / factor).alias("volume"),
+        *([factor] if keep_factor else []),
     )
     return Continuity(
         traded=traded,

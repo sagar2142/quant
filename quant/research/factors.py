@@ -191,6 +191,27 @@ class FactorSpec:
             raise ValueError("min_adv cannot be negative")
 
 
+def _on_one_share_count(frame: pl.DataFrame) -> pl.DataFrame:
+    """Prices with splits taken out of the whole of a company's history.
+
+    Taking them out ticker by ticker is enough for a return, which never looks
+    past a change of ticker. Earnings do: they are compared with those of a year
+    before. NIIT Technologies became Coforge in 2020 and split one into five in
+    2025, and with only the newer ticker adjusted its earnings for 2020 read as
+    a fall of four fifths, five years before the split.
+
+    `company_id` is what the company trades under now, and `split_factor` what
+    its figures per share have to be multiplied by.
+    """
+    from data.corpactions.continuity import follow_companies  # noqa: PLC0415 - as below
+
+    followed = follow_companies(frame, keep_factor=True).adjusted.with_columns(
+        pl.col("instrument_id").alias("company_id"), pl.col("listed_as").alias("instrument_id")
+    )
+    extra = {"listed_as"} - set(frame.columns)
+    return followed.drop(extra).sort(["symbol", "event_time"])
+
+
 def prepare_panel(history: pl.DataFrame, spec: FactorSpec) -> pl.DataFrame:
     """Liquid, sorted, windowed panel ready for factor construction.
 
@@ -215,9 +236,10 @@ def prepare_panel(history: pl.DataFrame, spec: FactorSpec) -> pl.DataFrame:
             adjust_for_inferred_splits,
         )
 
-        frame = adjust_for_inferred_splits(
-            frame, already_sorted=True, keep_factor=spec.factor.needs_fundamentals
-        )
+        if spec.factor.needs_fundamentals:
+            frame = _on_one_share_count(frame)
+        else:
+            frame = adjust_for_inferred_splits(frame, already_sorted=True)
 
     if spec.equities_only:
         frame = frame.filter(pl.col("instrument_id").str.contains(EQUITY_ISIN_MARKER, literal=True))

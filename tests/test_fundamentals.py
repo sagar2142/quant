@@ -108,6 +108,16 @@ class TestFilingParsing:
         }
         assert parse_filings(payload(stripped)).is_empty()
 
+    @pytest.mark.parametrize(
+        ("word", "group"),
+        [("Consolidated", True), ("Non-Consolidated", False), ("Standalone", False), (None, False)],
+    )
+    def test_a_parents_own_accounts_are_not_called_a_groups(self, word, group) -> None:
+        """NSE's words, as served. "Non-Consolidated" contains "consolidat", and
+        a search for that called 17,274 of 43,704 filings a group's."""
+        frame = parse_filings(payload({**FILING, "consolidated": word}))
+        assert frame["consolidated"].to_list() == [group]
+
     def test_consolidated_is_recorded(self) -> None:
         frame = parse_filings(payload(FILING, {**FILING, "consolidated": "Standalone"}))
         assert sorted(frame["consolidated"].to_list()) == [False, True]
