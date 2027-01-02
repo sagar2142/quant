@@ -13,6 +13,19 @@ names a commit, and that commit has to be what ran.
 
 Checks 3 and 4 of the old test are worked out and printed without counting. Why
 is in `questions_sixth`, where the rules were registered.
+
+**It was run on 2 January 2027, at commit 40aa670, and passed.**
+
+- The idea on the repaired filings: 21-day IC +0.0460, t 4.75.
+- The account to June 2025: 7.9% a year more than its list after costs, and ahead
+  of 98 of 100 accounts dealt the same scores at random. Checks 3 and 4, which
+  did not count, both failed.
+- The locked year: IC +0.0309 at a t of 3.30, and the account 0.6% ahead.
+
+The two halves of that last line say different things. The score went on telling
+better shares from worse. The account made next to nothing of it: 0.6%, with a
+Sharpe of 0.09, cannot be told from luck. So what is confirmed is the idea, and
+whether an account this size can earn from it is for the paper account to show.
 """
 
 from __future__ import annotations
