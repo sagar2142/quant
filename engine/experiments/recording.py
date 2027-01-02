@@ -167,6 +167,8 @@ class RunInputs:
     seed: int
     cost_model: str
     period: DataPeriod = DataPeriod.DEVELOPMENT
+    #: Who is using up the one access a locked-test run is allowed (§5.3).
+    strategy_id: str | None = None
 
 
 def record_run(
@@ -200,7 +202,7 @@ def record_run(
         code_commit=code_commit(),
         seed=inputs.seed,
     )
-    repository.record_experiment(experiment, version_id)
+    repository.record_experiment(experiment, version_id, inputs.strategy_id)
 
     if metrics is not None:
         repository.record_metrics(experiment.experiment_id, metrics)

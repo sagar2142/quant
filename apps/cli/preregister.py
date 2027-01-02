@@ -40,6 +40,7 @@ from apps.cli.question import question, standard_kill, standard_success
 from apps.cli.questions_fifth import FIFTH_ROUND
 from apps.cli.questions_fourth import FOURTH_ROUND
 from apps.cli.questions_second import SECOND_ROUND
+from apps.cli.questions_sixth import SIXTH_ROUND
 from apps.cli.questions_third import THIRD_ROUND
 from engine.experiments.registry import Hypothesis
 from engine.experiments.repository import ExperimentRepository
@@ -261,6 +262,7 @@ ALL_QUESTIONS: tuple[Hypothesis, ...] = (
     *THIRD_ROUND,
     *FOURTH_ROUND,
     *FIFTH_ROUND,
+    *SIXTH_ROUND,
 )
 
 

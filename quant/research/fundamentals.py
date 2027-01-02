@@ -28,7 +28,12 @@ companies that issue them are mostly ones that have already gone up. That is
 tomorrow's news in a value factor. Each EPS is scaled by the split factor in
 force when it was filed, which is the basis the filing was written on.
 
-**Backward as-of, per instrument.** A name that has not reported in two years
+**Matched by company, not by identifier.** A split that changes the face value
+gives the share a new identifier, and a company's filings move to it late: 306
+companies have filings under one that was replaced. Matched by identifier,
+those lost their earnings on the day of the split.
+
+**Backward as-of, per company.** A name that has not reported in two years
 carries its last filing forward and is reported as stale rather than dropped:
 the staleness is a fact about the company, and the factor's user should see it
 rather than have the name silently vanish from the cross-section.
@@ -83,7 +88,8 @@ def attach_fundamentals(
     """Panel with each session's newest *knowable* filing joined on.
 
     Args:
-        panel: Rows carrying `instrument_id` and `event_time`.
+        panel: Rows carrying `instrument_id` and `event_time`, and `company_id`
+            where a company has been followed from one identifier to the next.
         lake: Lake root, for the fundamentals store.
         max_age_days: Filings older than this are attached but marked; set 0 to
             keep every one regardless of age.
@@ -111,37 +117,36 @@ def attach_fundamentals(
     # on a venue. The prefix is taken from the panel rather than assumed, so
     # this works for BSE without a second code path.
     prefix = str(panel["instrument_id"][0]).split(":", 1)[0]
-
-    # One row per (instrument, dissemination). Consolidated first so the
-    # de-duplication keeps it, and the later filing of a corrected pair wins.
-    usable = (
-        _with_prior_year(filings)
-        .filter(pl.col("eps_basic").is_not_null() | pl.col("revenue").is_not_null())
-        .sort(["isin", "receive_time", "consolidated"], descending=[False, False, True])
-        .unique(subset=["isin", "receive_time"], keep="first", maintain_order=True)
-        .with_columns(
-            (pl.lit(prefix + ":") + pl.col("isin")).alias("instrument_id"),
-            pl.col("receive_time").alias("filing_receive_time"),
-        )
+    if "company_id" not in panel.columns:
+        panel = panel.with_columns(pl.col("instrument_id").alias("company_id"))
+    followed = dict(panel.select("instrument_id", "company_id").unique().iter_rows())
+    filings = filings.with_columns(
+        (pl.lit(prefix + ":") + pl.col("isin")).replace(followed).alias("company_id")
     )
+
+    usable = _newest_as_published(
+        _with_prior_year(filings).filter(
+            pl.col("eps_basic").is_not_null() | pl.col("revenue").is_not_null()
+        )
+    ).with_columns(pl.col("receive_time").alias("filing_receive_time"))
     if usable.is_empty():
-        return _empty_columns(panel)
-    usable = _on_price_basis(usable, panel).select("instrument_id", *FUNDAMENTAL_COLUMNS)
+        return _empty_columns(panel.drop("company_id"))
+    usable = _on_price_basis(usable, panel).select("company_id", *FUNDAMENTAL_COLUMNS)
 
     # The as-of key is a date on both sides. A filing disseminated on session D
     # is knowable for a decision taken on D's close, which is after the
     # exchange has shut and before the D+1 fill this system always uses.
     left = panel.with_columns(pl.col("event_time").dt.date().alias("_asof")).sort(
-        ["_asof", "instrument_id"]
+        ["_asof", "company_id"]
     )
     right = usable.with_columns(pl.col("filing_receive_time").dt.date().alias("_asof")).sort(
-        ["_asof", "instrument_id"]
+        ["_asof", "company_id"]
     )
 
     joined = left.join_asof(
         right,
         on="_asof",
-        by="instrument_id",
+        by="company_id",
         strategy="backward",
     )
 
@@ -149,7 +154,29 @@ def attach_fundamentals(
     return joined.with_columns(
         age.alias("filing_age_days"),
         (age > max_age_days).alias("filing_stale") if max_age_days > 0 else pl.lit(False),
-    ).drop("_asof")
+    ).drop("_asof", "company_id")
+
+
+def _newest_as_published(filings: pl.DataFrame) -> pl.DataFrame:
+    """The filings that changed what was known about a company, one a day at most.
+
+    **The group's figures win from the day they are public.** The parent's own
+    accounts for the same quarter are often published minutes apart from the
+    group's, and whichever landed second used to be read as the newest.
+
+    **An old quarter filed again is not news.** A company resubmitting its
+    September figures in March has reported nothing since December's.
+    """
+    day = pl.col("receive_time").dt.date()
+    group_from = day.filter(pl.col("consolidated")).min().over("company_id", "period_end")
+    return (
+        filings.filter(pl.col("consolidated") | group_from.is_null() | (day < group_from))
+        .sort(["company_id", "receive_time", "period_end", "consolidated"])
+        .filter(pl.col("period_end") >= pl.col("period_end").cum_max().over("company_id"))
+        .with_columns(day.alias("_published"))
+        .unique(subset=["company_id", "_published"], keep="last", maintain_order=True)
+        .drop("_published")
+    )
 
 
 def _with_prior_year(filings: pl.DataFrame) -> pl.DataFrame:
@@ -162,9 +189,11 @@ def _with_prior_year(filings: pl.DataFrame) -> pl.DataFrame:
     """
     first = (
         filings.sort("receive_time")
-        .unique(subset=["isin", "consolidated", "period_end"], keep="first", maintain_order=True)
+        .unique(
+            subset=["company_id", "consolidated", "period_end"], keep="first", maintain_order=True
+        )
         .select(
-            "isin",
+            "company_id",
             "consolidated",
             pl.col("period_end").alias("_year_ago"),
             pl.col("eps_basic").alias("eps_prior_year"),
@@ -174,7 +203,7 @@ def _with_prior_year(filings: pl.DataFrame) -> pl.DataFrame:
     known = pl.col("_prior_receive_time") < pl.col("receive_time")
     return (
         filings.with_columns(pl.col("period_end").dt.offset_by("-1y").alias("_year_ago"))
-        .join(first, on=["isin", "consolidated", "_year_ago"], how="left")
+        .join(first, on=["company_id", "consolidated", "_year_ago"], how="left")
         .with_columns(pl.when(known).then(pl.col("eps_prior_year")).alias("eps_prior_year"))
     )
 
@@ -186,14 +215,14 @@ def _on_price_basis(filings: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
     """
     has_factor = "split_factor" in panel.columns
     sessions = panel.select(
-        "instrument_id",
+        "company_id",
         pl.col("event_time").dt.date().alias("_day"),
         pl.col("close").alias("_close"),
         (pl.col("split_factor") if has_factor else pl.lit(1.0)).alias("_basis"),
     ).sort("_day")
     # A filing older than the name's first session here is on that session's
     # basis, as far as this panel can tell.
-    earliest = sessions.group_by("instrument_id", maintain_order=True).agg(
+    earliest = sessions.group_by("company_id", maintain_order=True).agg(
         pl.col("_basis").first().alias("_earliest")
     )
 
@@ -202,9 +231,9 @@ def _on_price_basis(filings: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
             frame.with_columns(pl.col(stamp).dt.date().alias("_day"))
             .sort("_day", nulls_last=True)
             .join_asof(
-                sessions.select("instrument_id", "_day", *[pl.col(a).alias(b) for a, b in names]),
+                sessions.select("company_id", "_day", *[pl.col(a).alias(b) for a, b in names]),
                 on="_day",
-                by="instrument_id",
+                by="company_id",
                 strategy="backward",
             )
             .drop("_day")
@@ -212,7 +241,7 @@ def _on_price_basis(filings: pl.DataFrame, panel: pl.DataFrame) -> pl.DataFrame:
 
     placed = at(filings, "filing_receive_time", ("_basis", "_now"), ("_close", "filing_close"))
     placed = at(placed, "_prior_receive_time", ("_basis", "_then")).join(
-        earliest, on="instrument_id", how="left"
+        earliest, on="company_id", how="left"
     )
     basis = pl.col("_earliest").fill_null(1.0)
     return placed.with_columns(

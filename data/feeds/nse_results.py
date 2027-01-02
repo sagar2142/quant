@@ -193,9 +193,11 @@ def parse_filings(payload: bytes) -> pl.DataFrame:
                 "period_start": start.date(),
                 "period_end": end.date(),
                 "receive_time": received,
-                # Absent means standalone: the API labels consolidated filings
-                # explicitly and leaves the rest alone.
-                "consolidated": "consolidat" in str(row.get("consolidated") or "").lower(),
+                # The whole word. NSE writes "Non-Consolidated" for the parent's
+                # own accounts, and looking for "consolidat" inside it called
+                # every filing from 2019 to 2025 a group's.
+                "consolidated": str(row.get("consolidated") or "").strip().lower()
+                == "consolidated",
                 "audited": str(row.get("audited") or "").strip().lower() == "audited",
                 "xbrl_url": str(row.get("xbrl") or "").strip(),
             }

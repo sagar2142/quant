@@ -135,6 +135,7 @@ Individual feeds, when you want one specifically:
 python -m apps.cli.ingest_nse --start 2019-01-01     # equity panel (2.5h cold)
 python -m apps.cli.ingest_nse --start 2019-01-01 --venue NSE_BE   # shares NSE has restricted
 python -m apps.cli.ingest_results --start 2019       # quarterly results + XBRL
+python -m apps.cli.repair_results                     # right group/parent labels, 2019-2025
 python -m apps.cli.ingest_events                     # announced calendar
 python -m apps.cli.ingest_sectors                    # industry classification
 python -m apps.cli.quality                           # data-quality suite
@@ -177,6 +178,18 @@ python -m apps.cli.resolve --commit
 
 Run it without `--commit` first. Committing writes verdicts against the
 criteria registered beforehand, and that is the whole point of registering them.
+
+One idea has a test of its own, which can be run once:
+
+```powershell
+python -m apps.cli.final_verdict
+```
+
+It measures earnings surprise on everything up to June 2025, and opens the locked
+final year only if that passes. It refuses to start on code that is not
+committed, and a second time. Do not use `validate --hypothesis` for an idea that
+is always in shares: it judges the market's falls and not the idea, and closes
+the question for good.
 
 Every backtest chooses its list of shares again each session, from what was known
 that evening, and ranks on prices with splits taken out. Results from before

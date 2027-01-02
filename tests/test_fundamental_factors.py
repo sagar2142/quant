@@ -88,6 +88,26 @@ class TestPointInTimeJoin:
         last = joined.filter(pl.col("event_time").dt.date() == datetime(2026, 3, 10).date())
         assert last["net_profit"][0] == 150.0
 
+    @pytest.mark.parametrize("parents", ["2026-03-05 18:00", "2026-03-05 20:00", "2026-03-09"])
+    def test_the_group_wins_over_its_parent(self, tmp_path, parents: str) -> None:
+        """Both are filed for the same quarter, in either order."""
+        group = filing(published="2026-03-05 19:00", net_profit=150.0)
+        own = filing(published=parents, net_profit=90.0, consolidated=False)
+        joined = attach_fundamentals(panel(), store_with(tmp_path, [group, own]))
+        assert joined["net_profit"].drop_nulls().unique().to_list() == [150.0]
+
+    def test_the_parents_figures_serve_until_the_groups_arrive(self, tmp_path) -> None:
+        own = filing(published="2026-03-04", net_profit=90.0, consolidated=False)
+        group = filing(published="2026-03-08", net_profit=150.0)
+        joined = attach_fundamentals(panel(), store_with(tmp_path, [own, group])).sort("event_time")
+        assert joined["net_profit"].to_list()[2:8] == [None, 90.0, 90.0, 90.0, 90.0, 150.0]
+
+    def test_an_old_quarter_filed_again_is_not_news(self, tmp_path) -> None:
+        newest = filing(period_end="2026-02-28", published="2026-03-04", net_profit=150.0)
+        again = filing(period_end="2025-11-30", published="2026-03-08", net_profit=100.0)
+        joined = attach_fundamentals(panel(), store_with(tmp_path, [newest, again]))
+        assert joined["net_profit"].drop_nulls().unique().to_list() == [150.0]
+
     def test_a_name_with_no_filing_gets_nulls_not_zeros(self, tmp_path) -> None:
         """Zero revenue would rank as the cheapest name in the market."""
         lake = store_with(tmp_path, [filing(isin="INE999Z01011")])

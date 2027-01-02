@@ -29,6 +29,19 @@ class ResultsMixin:
 
     _conn: Any
 
+    def ensure_strategy(self, strategy_id: str, hypothesis_id: uuid.UUID, family: str) -> None:
+        """Name a strategy, which a locked-test access has to be booked to.
+
+        An existing row is left as it is. The access record hangs off the name,
+        and pointing the name at another question would hide whose it was.
+        """
+        with self._conn.cursor() as cur:
+            cur.execute(
+                "INSERT INTO strategies (strategy_id, name, hypothesis_id, family) "
+                "VALUES (%s, %s, %s, %s) ON CONFLICT (strategy_id) DO NOTHING",
+                [strategy_id, strategy_id, str(hypothesis_id), family],
+            )
+
     def record_metrics(self, experiment_id: uuid.UUID, metrics: dict[str, Any]) -> None:
         """Attach performance metrics to an experiment.
 

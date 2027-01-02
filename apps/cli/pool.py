@@ -179,6 +179,13 @@ def _execute(job: JobSpec) -> list[float]:
                 lookback=job.lookback + 1,
             ),
         )
+    elif job.kind in {"scores", "dealt_scores"}:
+        from apps.cli.fair_account import run_top_scores  # noqa: PLC0415 - worker-side
+        from quant.research.relative import dealt  # noqa: PLC0415 - worker-side
+
+        assert _SCORES is not None, "a scored job needs scores"
+        scores = dealt(_SCORES, job.seed) if job.kind == "dealt_scores" else _SCORES
+        returns = run_top_scores(panel, scores, Decimal(job.factor_top_fraction), cost)
     else:  # pragma: no cover - JobSpec.kind and this branch are edited together
         raise ValueError(f"unknown job kind {job.kind!r}")
 

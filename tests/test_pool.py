@@ -144,6 +144,30 @@ class TestParallelMatchesSequential:
         ):
             assert np.array_equal(parallel, sequential)
 
+    @pytest.mark.parametrize("kind", ["scores", "dealt_scores"])
+    def test_scored_accounts_are_identical(self, workload: Workload, kind: str) -> None:
+        history = workload.panel.history
+        scored = Workload(
+            panel=workload.panel,
+            scores=history.select("event_time", "instrument_id", pl.col("close").alias("signal")),
+        )
+        jobs = [
+            JobSpec(
+                kind=kind,
+                lookback=1,
+                skip=0,
+                universe=workload.panel.universe,
+                seed=seed,
+                factor_top_fraction="0.5",
+            )
+            for seed in range(5)
+        ]
+        alone = run_jobs(jobs, scored, workers=1)
+        for parallel, sequential in zip(run_jobs(jobs, scored, workers=3), alone, strict=True):
+            assert np.array_equal(parallel, sequential)
+        # Only dealing the scores out again makes one seed differ from another.
+        assert np.array_equal(alone[0], alone[1]) is (kind == "scores")
+
     def test_order_follows_submission_not_completion(self, workload: Workload) -> None:
         """Workers finish out of order; results must not. A sweep whose rows
         came back shuffled would still average the same and would rank the
