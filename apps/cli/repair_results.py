@@ -16,8 +16,10 @@ it by the name of their document, so only documents never read are fetched, and
 of those only the ones that would be used: a parent's accounts are skipped where
 its group filed for the same quarter.
 
-The store as it was is kept beside it. That copy is also why this runs once:
-with it there, a second run stops instead of saving the repaired store over it.
+The store as it was is kept beside it, and a second run does not save over that
+copy. It relabels what is already right, which changes nothing, and reads only
+the documents still missing. So a run that was cut off is finished by running it
+again.
 """
 
 from __future__ import annotations
@@ -34,7 +36,7 @@ import polars as pl
 from apps.cli.ingest_results import FIRST_YEAR, NSE_HEADERS, fetch_filings, fetch_xbrl
 from core.config import settings
 from data.feeds.nse_results import FUNDAMENTAL_FACTS, ResultsFormatError, xbrl_document_expr
-from data.store.fundamentals import FundamentalStore
+from data.store.fundamentals import FILING_KEY, FundamentalStore
 
 __all__ = ["rebuild", "run", "worth_reading"]
 
@@ -88,19 +90,45 @@ def rebuild(stored: pl.DataFrame, listed: pl.DataFrame) -> pl.DataFrame:
 def worth_reading(
     listed: pl.DataFrame, stored: pl.DataFrame, isins: frozenset[str] | None = None
 ) -> pl.DataFrame:
-    """Filings on the list whose document was never read and would be used."""
+    """Filings on the list whose document was never read and would be used.
+
+    A company may file the same quarter more than once. The store keeps the
+    last, so the others would be fetched to be thrown away.
+    """
     read = stored.filter(xbrl_document_expr()).select(_DOCUMENT)["xbrl_url"].unique()
     grouped = (pl.col("consolidated") & xbrl_document_expr()).any().over("isin", "period_end")
-    wanted = listed.filter(pl.col("consolidated") | ~grouped).filter(
-        xbrl_document_expr() & ~_DOCUMENT.is_in(read.implode())
+    wanted = (
+        listed.filter(pl.col("consolidated") | ~grouped)
+        .sort("receive_time", descending=True)
+        .unique(subset=list(FILING_KEY), keep="first", maintain_order=True)
+        .filter(xbrl_document_expr() & ~_DOCUMENT.is_in(read.implode()))
     )
     return wanted if isins is None else wanted.filter(pl.col("isin").is_in(list(isins)))
 
 
+def _already_read(lake: Path, stored: pl.DataFrame) -> pl.DataFrame:
+    """Rows whose document has been read, by the old feed or by an earlier run.
+
+    Once the store is relabelled it lists every filing, read or not, so after
+    that only the ones with numbers say anything.
+    """
+    if not (lake / KEPT).exists():
+        return stored
+    numbered = pl.any_horizontal(pl.col(fact).is_not_null() for fact in FACTS)
+    before = [pl.read_parquet(path) for path in sorted((lake / KEPT).glob("*.parquet"))]
+    return pl.concat([*before, stored.filter(numbered)], how="vertical_relaxed")
+
+
 def _replace(lake: Path, frame: pl.DataFrame) -> None:
-    """Swap the store for `frame`, having kept the old one."""
-    shutil.copytree(lake / "fundamentals", lake / KEPT)
+    """Swap the store for `frame`, having kept the first one there was."""
+    if not (lake / KEPT).exists():
+        # Under another name until it is whole, or half a copy would be kept.
+        copying = lake / f"{KEPT}_copying"
+        shutil.rmtree(copying, ignore_errors=True)
+        shutil.copytree(lake / "fundamentals", copying)
+        copying.rename(lake / KEPT)
     fresh = lake / "fundamentals_being_repaired"
+    shutil.rmtree(fresh, ignore_errors=True)
     FundamentalStore(fresh).write(frame)
     for path in sorted((fresh / "fundamentals").glob("*.parquet")):
         path.replace(lake / "fundamentals" / path.name)
@@ -126,9 +154,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def run(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     lake = Path(args.lake) if args.lake else settings.lake
-    if (lake / KEPT).exists():
-        print(f"already repaired: the old store is kept at {lake / KEPT}")
-        return 1
     only = frozenset(Path(args.isins).read_text().split()) if args.isins else None
     store = FundamentalStore(lake)
     stored = store.view().rows  # lint: allow-unbounded-read
@@ -139,7 +164,7 @@ def run(argv: list[str] | None = None) -> int:
         except (httpx.HTTPError, ResultsFormatError) as exc:
             print(f"the list did not arrive, nothing changed: {exc}")
             return 1
-        wanted = worth_reading(listed, stored, only).sort("receive_time", descending=True)
+        wanted = worth_reading(listed, _already_read(lake, stored), only)
         _replace(lake, rebuild(stored, listed))
         groups = int(listed["consolidated"].sum())
         print(f"{listed.height:,} filings relabelled, {groups:,} of them a group's")

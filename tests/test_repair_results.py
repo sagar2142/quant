@@ -95,6 +95,14 @@ class TestWorthReading:
         bare = on_list(listed("-", group=True), listed("own.xml", group=False))
         assert worth_reading(bare, nothing)["xbrl_url"].to_list() == [NEW_HOST + "own.xml"]
 
+    def test_only_the_last_version_of_a_filing_is_fetched(self) -> None:
+        again = on_list(listed("first.xml", group=True), listed("again.xml", group=True, hour=12))
+        assert worth_reading(again, stored(held("x.xml", 1.0)))["xbrl_url"].to_list() == [
+            NEW_HOST + "again.xml"
+        ]
+        # The last one has been read, so an earlier one has nothing to add.
+        assert worth_reading(again, stored(held("again.xml", 1.0))).is_empty()
+
     def test_only_the_companies_asked_for(self) -> None:
         nothing = stored(held("x.xml", 1.0))
         assert worth_reading(BOTH, nothing, frozenset({"INE999Z01011"})).is_empty()
@@ -128,10 +136,32 @@ class TestTheCommand:
         assert kept.select("consolidated", "eps_basic").rows() == [(True, 6.44)]
         assert sorted(p.name for p in lake.iterdir()) == ["fundamentals", KEPT]
 
-    def test_it_runs_once(self, lake, capsys) -> None:
+    def test_a_second_run_finds_nothing_to_do(self, lake, capsys) -> None:
         repair_results.run(["--lake", str(lake)])
-        assert repair_results.run(["--lake", str(lake)]) == 1
-        assert "already repaired" in capsys.readouterr().out
+        after = (lake / "fundamentals" / "2024.parquet").read_bytes()
+        kept = (lake / KEPT / "2024.parquet").read_bytes()
+        capsys.readouterr()
+        assert repair_results.run(["--lake", str(lake)]) == 0
+        assert "0 documents to read" in capsys.readouterr().out
+        assert (lake / "fundamentals" / "2024.parquet").read_bytes() == after
+        assert (lake / KEPT / "2024.parquet").read_bytes() == kept
+
+    def test_a_run_that_was_cut_off_is_finished_by_the_next(self, lake, monkeypatch) -> None:
+        reads = repair_results.fetch_xbrl
+
+        def cut_off(*_):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(repair_results, "fetch_xbrl", cut_off)
+        with pytest.raises(KeyboardInterrupt):
+            repair_results.run(["--lake", str(lake)])
+        half = FundamentalStore(lake).view().rows
+        assert dict(half.select("consolidated", "eps_basic").iter_rows()) == {
+            True: None,
+            False: 6.44,
+        }
+        monkeypatch.setattr(repair_results, "fetch_xbrl", reads)
+        self.test_it_ends_with_both_and_keeps_the_old_store(lake)
 
     def test_a_list_that_does_not_arrive_changes_nothing(self, lake, monkeypatch) -> None:
         def down(client):
