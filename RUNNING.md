@@ -117,6 +117,21 @@ python -m apps.cli.review            # ask now; once a session, kept in paper\ai
 Sign in with `claude` if it says it is not. `NEUTRON_AI_CHECK=0` in `.env`
 switches it off, and its account then trades as the daily one does.
 
+**The earnings account** comes last. It holds the fifth of the 200 most traded
+shares whose earnings grew most on a year before, in equal amounts, and chooses
+again every 21 sessions. Those are the rules the idea passed its final test
+with, so they are not options. It has the same safety checks as the others, and
+one of them will show: an account a tenth below its best may place no order at
+all. In the tested years that was so on 14 of its 56 choosing evenings.
+
+```powershell
+python -m apps.cli.paper --earnings --state-dir paper\earnings
+```
+
+Every evening it prints what it has made beside the average of its list, which
+is the figure that judges it. If too few companies have a score it trades
+nothing and says so: look at the company results feed.
+
 The task fires on exchange holidays too, deliberately: the planner already treats an
 unpublished session as a no-op, and keeping the holiday calendar in two places
 is how the two come to disagree.

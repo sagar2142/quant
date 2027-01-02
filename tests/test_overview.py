@@ -109,6 +109,22 @@ class TestNotices:
         assert notices(Facts(live_armed=True, readiness=ready(True))) == []
 
 
+class TestAnAccountThatMayNotTrade:
+    def test_it_says_so_and_why(self):
+        """Without this it looks like an account with nothing to do."""
+        stopped = book("earnings").model_copy(update={"below_best": -0.118, "refused": True})
+        (found,) = notices(Facts(books=[book("main"), stopped]))
+        assert found.level == "look"
+        assert found.title == "The earnings paper account has stopped trading"
+        assert found.detail.startswith("It is 12% below its best. From 10% down")
+
+    def test_a_halt_is_the_larger_news(self):
+        both = book("earnings", halted=True).model_copy(update={"refused": True})
+        assert [n.title for n in notices(Facts(books=[both]))] == [
+            "The earnings paper book is halted"
+        ]
+
+
 class TestRecent:
     def test_asks_once_and_again_after_forgetting(self):
         asked = []
@@ -141,6 +157,14 @@ class TestAHeldShareThatCrashed:
         (found,) = notices(Facts(falls=[fell("CUPID", -0.32, "monthly")]))
         assert "Held by the monthly paper account." in found.detail
         assert "last 5 sessions" in found.detail
+
+    def test_the_earnings_account_has_reasons_of_its_own(self):
+        (alone,) = notices(Facts(falls=[fell("CUPID", -0.32, "earnings")]))
+        assert alone.detail.startswith("Held by the earnings paper account. The earnings account")
+        assert "sessions out of its ranking" not in alone.detail
+        (both,) = notices(Facts(falls=[fell("CUPID", -0.32, "main", "earnings")]))
+        assert "sessions out of its ranking" in both.detail
+        assert "goes by company results" in both.detail
 
     def test_a_fault_still_comes_first(self):
         found = notices(

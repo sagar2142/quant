@@ -7,9 +7,11 @@
  * live trading, because the first question anyone asks of a number in rupees
  * is whether it is theirs.
  *
- * Two books run the same strategy at different paces. Which pace earns more
- * after costs is a question with a stated length, so the comparison says how
- * far along it is rather than declaring a leader after a week.
+ * Three books run one strategy: every day, once a month, and with the AI's
+ * objections. Which earns more after costs is a question with a stated length,
+ * so the comparison says how far along it is rather than declaring a leader
+ * after a week. The fourth holds the best earnings surprises, and is judged
+ * against the average of the shares it chose from.
  */
 
 import { useState } from "react";
@@ -47,6 +49,7 @@ const COLOURS: Record<string, string> = {
   main: "var(--series-1)",
   monthly: "var(--series-2)",
   ai: "var(--series-3)",
+  earnings: "var(--series-4)",
 };
 
 interface Holding {
@@ -158,6 +161,7 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
   const main = useApi<CycleRow[]>("/paper/equity?book=main");
   const monthly = useApi<CycleRow[]>("/paper/equity?book=monthly");
   const checked = useApi<CycleRow[]>("/paper/equity?book=ai");
+  const earnings = useApi<CycleRow[]>("/paper/equity?book=earnings");
 
   if (!chosen) {
     return (
@@ -187,6 +191,12 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
       {chosen.halted && (
         <p className="ticket-message text-critical" role="alert">
           This book is halted: {chosen.halt_reason}
+        </p>
+      )}
+      {chosen.refused && !chosen.halted && (
+        <p className="ticket-message" role="status">
+          This book is {formatPercent(chosen.below_best)} from its best. The safety checks refuse
+          every order, sales included, until it recovers.
         </p>
       )}
 
@@ -230,6 +240,8 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
         </div>
       </Card>
 
+      {chosen.against_list && <AgainstList span={chosen.against_list} />}
+
       <Card title="Value over time" aside="Close of each session traded">
         <div className="card-body">
           <EquityChart
@@ -242,6 +254,11 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
                 points: equityPoints(monthly.data),
               },
               { name: bookName("ai"), colour: "var(--series-3)", points: equityPoints(checked.data) },
+              {
+                name: bookName("earnings"),
+                colour: "var(--series-4)",
+                points: equityPoints(earnings.data),
+              },
             ]}
           />
           <p className="prose">
@@ -256,16 +273,53 @@ function OverviewTab({ books, book }: { books: PaperBooks; book: string }) {
   );
 }
 
+/** The earnings book beside the average of its list, which is what judges it. */
+function AgainstList({ span }: { span: NonNullable<PaperBook["against_list"]> }) {
+  const ahead = span.account - span.average;
+  return (
+    <Card title="Against the shares it chose from" aside={`Since ${formatDay(span.since, true)}`}>
+      <div className="card-body">
+        <dl className="stats">
+          <Figure
+            label="This book"
+            value={formatPercent(span.account)}
+            note="All costs, the first evening's included"
+            tone={signClass(span.account)}
+          />
+          <Figure
+            label="Average of the 200"
+            value={formatPercent(span.average)}
+            note="All of them in equal amounts, no costs"
+            tone={signClass(span.average)}
+          />
+          <Figure
+            label="Difference"
+            value={formatPercent(ahead)}
+            note={ahead > 0 ? "Ahead" : "Not ahead"}
+            tone={signClass(ahead)}
+          />
+        </dl>
+        <p className="prose">
+          It holds the fifth of the 200 most traded shares whose earnings grew most on a year
+          before, and chooses again every 21 sessions. In its last test year it was 0.6% ahead,
+          which cannot be told from luck. Telling skill from luck here takes years, not months.
+        </p>
+      </div>
+    </Card>
+  );
+}
+
 function Comparison({ books }: { books: PaperBooks }) {
   const enough = books.shared_sessions >= books.sessions_to_conclude;
   return (
     <Card title="The books compared">
       <div className="card-body">
         <p className="prose">
-          Every book follows the same strategy. The daily one adjusts its holdings every session.
-          The monthly one does so once a month, to find out whether trading less keeps more after
-          costs. The AI-checked one trades daily and does not buy what the AI says to avoid, to find
-          out whether its objections help. Only sessions all of them traded are counted.
+          The daily book buys what has risen most and adjusts every session. The monthly one does
+          the same once a month, to find out whether trading less keeps more after costs. The
+          AI-checked one trades daily and does not buy what the AI says to avoid, to find out
+          whether its objections help. The earnings one goes by company results instead of past
+          prices. Only sessions all of them traded are counted.
         </p>
         <Meter value={books.shared_sessions} of={books.sessions_to_conclude}>
           {books.shared_sessions} of {books.sessions_to_conclude} shared sessions.{" "}

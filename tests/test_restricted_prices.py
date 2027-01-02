@@ -71,7 +71,13 @@ def restricted() -> pl.DataFrame:
 
 def args(top: int = 2) -> argparse.Namespace:
     return argparse.Namespace(
-        lookback=60, skip=5, gross=Decimal("0.9"), top=top, lake=None, rebalance_every=1
+        lookback=60,
+        skip=5,
+        gross=Decimal("0.9"),
+        top=top,
+        lake=None,
+        rebalance_every=1,
+        earnings=False,
     )
 
 

@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 from apps.api.paper_books import build_paper_books_router
 from apps.api.questions import QuestionsResponse, questions
 from apps.api.signoffs import build_signoffs_router
+from apps.cli.paper_earnings import AgainstList, keep_against
 from core.clock import UTC
 from core.instruments import InstrumentId
 from core.orders import Side
@@ -66,6 +67,30 @@ class TestPaperBooks:
             assert book["growth"] is None
             assert book["last_change"] is None
             assert book["shared"] is None
+
+    def test_how_far_under_its_best_it_is(self, tmp_path):
+        store = write_book(tmp_path, [(date(2026, 9, 1), "100"), (date(2026, 9, 2), "90")])
+        state = store.restore()
+        state.peak_equity = Decimal(100)
+        store.save(state)
+        (main,) = (
+            client_for(build_paper_books_router(tmp_path, pl.DataFrame()))
+            .get("/paper/books")
+            .json()["books"]
+        )
+        assert main["below_best"] == pytest.approx(-0.1)
+        assert main["refused"] is True
+
+    def test_the_comparison_with_its_list_is_tonights_or_absent(self, tmp_path):
+        store = write_book(tmp_path, [(date(2026, 9, 1), "100"), (date(2026, 9, 2), "110")])
+        client = client_for(build_paper_books_router(tmp_path, pl.DataFrame()))
+
+        def shown(session: date):
+            keep_against(store, AgainstList(date(2026, 9, 1), session, 0.1, 0.04))
+            return client.get("/paper/books").json()["books"][0]["against_list"]
+
+        assert shown(date(2026, 9, 1)) is None
+        assert shown(date(2026, 9, 2)) == {"since": "2026-09-01", "account": 0.1, "average": 0.04}
 
     def test_a_book_that_does_not_exist_is_refused(self, books):
         assert books.get("/paper/tax?book=weekly").status_code == 404

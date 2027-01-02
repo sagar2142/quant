@@ -130,6 +130,9 @@ const STEPS: Record<string, string> = {
   "simulation cycle": "session simulated",
   "drift vs backtest": "backtest checked",
   "monthly book": "monthly book traded",
+  "AI check": "AI asked",
+  "AI-checked account": "AI-checked book traded",
+  "earnings account": "earnings book traded",
 };
 
 /** What a run did, or what stopped it, with anything it warned about. */

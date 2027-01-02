@@ -247,6 +247,15 @@ if ($ingestCode -eq 0 -or $ingestCode -eq 3) {
             ForEach-Object { Write-Stream $_ }
         if ($LASTEXITCODE -eq 0) { Write-Log "ok      AI-checked account" }
         else { Write-Log "WARN    AI-checked account exit $LASTEXITCODE" }
+
+        # The idea that passed its final test, traded forward in an account of
+        # its own by the rules it was tested with. It reads the whole panel, so
+        # it goes last: on an evening cut short it is the one that can wait.
+        Write-Log "start   earnings account"
+        & $python -m apps.cli.paper --earnings --state-dir paper\earnings 2>&1 |
+            ForEach-Object { Write-Stream $_ }
+        if ($LASTEXITCODE -eq 0) { Write-Log "ok      earnings account" }
+        else { Write-Log "WARN    earnings account exit $LASTEXITCODE" }
     }
 
     # Restored, so nothing after this inherits a plane this block invented.

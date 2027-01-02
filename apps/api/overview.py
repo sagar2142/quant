@@ -34,12 +34,14 @@ from apps.api.trade_gates import credential_gate
 from apps.cli.ai_notes import AI_BOOK
 from apps.cli.heartbeat import overdue
 from apps.cli.ingest_holidays import expected_sessions
+from apps.cli.paper_earnings import EARNINGS_BOOK
 from core.clock import utc_now
 from core.config import settings
 from ops.attestations import AttestationStore
 from ops.db import database_answers
 from trading.paper.state import PaperStateStore
 from trading.risk.engine import RiskEngine
+from trading.risk.limits import DrawdownLadder
 
 __all__ = ["Facts", "Notice", "build_overview_router", "notices"]
 
@@ -47,7 +49,7 @@ __all__ = ["Facts", "Notice", "build_overview_router", "notices"]
 _database: Recent[bool] = Recent(15.0, database_answers)
 
 #: How the console names the accounts. Any other goes by its folder.
-ACCOUNTS = {MAIN_BOOK: "main", AI_BOOK: "AI-checked"}
+ACCOUNTS = {MAIN_BOOK: "main", AI_BOOK: "AI-checked", EARNINGS_BOOK: "earnings"}
 
 
 class Notice(BaseModel):
@@ -161,7 +163,6 @@ def _broken(facts: Facts) -> list[Notice]:
 
 def _fallen(falls: list[Fall]) -> list[Notice]:
     """One line a share: how far, who holds it, and what the algorithm will do."""
-    skipped = evening_args().skip
     found = []
     for fall in falls:
         names = [ACCOUNTS.get(book, book) for book in fall.books]
@@ -173,14 +174,45 @@ def _fallen(falls: list[Fall]) -> list[Notice]:
                     f"{fall.move.symbol} fell {-fall.move.change:.0%} on "
                     f"{fall.move.session.day} {fall.move.session:%B}"
                 ),
-                detail=(
-                    f"Held by the {accounts}. The algorithm leaves the last {skipped} sessions "
-                    "out of its ranking, so it does not sell because of this and may buy more."
-                ),
+                detail=f"Held by the {accounts}. {_reaction(fall.books)}",
                 link="paper/overview",
             )
         )
     return found
+
+
+def _reaction(books: tuple[str, ...]) -> str:
+    """What the accounts holding a share that crashed will do about it."""
+    said = []
+    if set(books) - {EARNINGS_BOOK}:
+        said.append(
+            f"The algorithm leaves the last {evening_args().skip} sessions out of its ranking, "
+            "so it does not sell because of this and may buy more."
+        )
+    if EARNINGS_BOOK in books:
+        said.append(
+            "The earnings account goes by company results and not by price, so it keeps the "
+            "share at least until it next chooses."
+        )
+    return " ".join(said)
+
+
+def _refused(books: list[BookSummary]) -> list[Notice]:
+    """Accounts so far under their best that every order they make is refused."""
+    limit = -DrawdownLadder().rungs[-1].drawdown_pct
+    return [
+        Notice(
+            level="look",
+            title=f"The {ACCOUNTS.get(book.book, book.book)} paper account has stopped trading",
+            detail=(
+                f"It is {-(book.below_best or 0):.0%} below its best. From {limit:.0%} down the "
+                "safety checks refuse every order, sales included, until it recovers."
+            ),
+            link="paper/overview",
+        )
+        for book in books
+        if book.refused and not book.halted
+    ]
 
 
 def _undecided(facts: Facts) -> list[Notice]:
@@ -213,7 +245,12 @@ def _undecided(facts: Facts) -> list[Notice]:
 
 def notices(facts: Facts) -> list[Notice]:
     """What is wrong, then what the market did, then what is waiting on a decision."""
-    return [*_broken(facts), *_fallen(facts.falls), *_undecided(facts)]
+    return [
+        *_broken(facts),
+        *_refused(facts.books),
+        *_fallen(facts.falls),
+        *_undecided(facts),
+    ]
 
 
 def _ai_problem(state_dir: Path) -> str:

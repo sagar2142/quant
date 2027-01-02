@@ -14,12 +14,13 @@ from decimal import Decimal
 
 import polars as pl
 
+from apps.cli.paper_earnings import EARNINGS_BOOK, earnings_strategy
 from quant.strategies.base import Strategy
 from quant.strategies.baselines import CrossSectionalMomentum
 from trading.paper.state import PaperState
 from trading.risk.limits import RiskLimits
 
-__all__ = ["book_name", "build_strategy", "rebalance_due"]
+__all__ = ["book_name", "build_strategy", "rebalance_due", "strategy_for"]
 
 
 def build_strategy(args: argparse.Namespace) -> Strategy:
@@ -44,6 +45,18 @@ def build_strategy(args: argparse.Namespace) -> Strategy:
     )
 
 
+def strategy_for(args: argparse.Namespace, state: PaperState, history: pl.DataFrame) -> Strategy:
+    """What this account trades by tonight.
+
+    Every account ranks by past return but the earnings one, whose scores have
+    to be worked out from the whole panel first.
+    """
+    if not args.earnings:
+        return build_strategy(args)
+    due = rebalance_due(state, history, args.rebalance_every)
+    return earnings_strategy(history if due else None)
+
+
 def rebalance_due(state: PaperState, history: pl.DataFrame, every: int) -> bool:
     """Whether this session re-decides the book or only values it.
 
@@ -59,6 +72,8 @@ def rebalance_due(state: PaperState, history: pl.DataFrame, every: int) -> bool:
 def book_name(args: argparse.Namespace) -> str:
     """What to call this account. The daily one keeps the name it started with."""
     every = args.rebalance_every
+    if args.earnings:
+        return f"paper-{EARNINGS_BOOK}"
     if args.with_ai:
         return "paper-momentum-ai"
     return "paper-momentum" if every <= 1 else f"paper-momentum-{every}d"

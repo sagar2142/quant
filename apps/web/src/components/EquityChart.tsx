@@ -1,11 +1,11 @@
 /**
- * The value of one or two paper books over time — MASTER_PLAN §12.6.
+ * The value of the paper books over time — MASTER_PLAN §12.6.
  *
  * **Dates are spaced by the calendar, not by row.** The run has gaps, and
  * spacing rows evenly would hide them: a fortnight nobody ran would look like
  * an ordinary step from one session to the next.
  *
- * **One axis, in rupees, for both books.** They start from the same amount, so
+ * **One axis, in rupees, for every book.** They start from the same amount, so
  * the same scale compares them honestly.
  *
  * SVG rather than canvas because there are dozens of points, not thousands, and
